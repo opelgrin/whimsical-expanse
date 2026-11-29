@@ -74,6 +74,7 @@ seasons change, with placeholder art or, locally, the real pack.
 - Spaces and passages in positions, the spatial index and navigation, though
   the surface is the only space for now.
 - Two-level navigation with obstacles and the wrap.
+- Eight-direction movement, diagonals included.
 - Vision cones with occlusion, and bounded memory of facts.
 - The player character as an actor, with "go there" orders.
 - The first actors replace the stand-in wanderer, and its tests become theirs.
