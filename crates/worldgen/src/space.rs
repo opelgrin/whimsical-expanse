@@ -85,8 +85,8 @@ pub(crate) mod stream {
     pub const TEMPERATURE: u64 = 2;
     pub const MOISTURE: u64 = 3;
     pub const VEGETATION: u64 = 4;
-    /// The draw that decides whether a tile anchors an obstacle.
-    pub const OBSTACLE: u64 = 5;
-    /// The variation of an obstacle kind's density in a biome.
-    pub const OBSTACLE_VARIATION: u64 = 6;
+    /// The draw that decides whether a tile anchors a prop.
+    pub const PROP: u64 = 5;
+    /// The variation of a prop kind's density in a biome.
+    pub const PROP_VARIATION: u64 = 6;
 }

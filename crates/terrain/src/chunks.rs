@@ -8,8 +8,8 @@ use expanse_core::region::Regions;
 use rayon::prelude::*;
 
 use crate::climate::Latitude;
-use crate::obstacle::{Footprint, PlacementError};
-use crate::tile::{BiomeIndex, ObstacleCell, ObstacleIndex, Tile};
+use crate::prop::{Footprint, Movement, PlacementError, VisionObstruction};
+use crate::tile::{BiomeIndex, PropCell, PropIndex, Tile};
 
 /// The width and height of a chunk, in tiles.
 ///
@@ -101,8 +101,8 @@ impl Terrain {
     /// would have no tiles.
     ///
     /// `fill` gives each tile, called once for every canonical position, in
-    /// parallel and in no particular order. Tiles start without obstacles;
-    /// [`place_obstacle`](Self::place_obstacle) adds them.
+    /// parallel and in no particular order. Tiles start without props;
+    /// [`place_prop`](Self::place_prop) adds them.
     pub fn new(
         world_width_chunks: u16,
         world_height_chunks: u16,
@@ -186,16 +186,21 @@ impl Terrain {
         Some(ChunkStamp(Arc::downgrade(&self.chunks[index])))
     }
 
-    /// Changes the biome and passability of `tile`, wrapping across the seam.
-    /// Copies only the chunk holding `tile` if shared. Returns `false` if
-    /// `tile` lies beyond the north or south edge.
-    pub fn set_biome(&mut self, tile: TilePos, biome: BiomeIndex, impassable: bool) -> bool {
+    /// Changes the biome and base movement/vision properties of `tile`,
+    /// wrapping across the seam. Copies only the chunk holding `tile` if
+    /// shared. Returns `false` if `tile` lies beyond the north or south edge.
+    pub fn set_biome(
+        &mut self,
+        tile: TilePos,
+        biome: BiomeIndex,
+        movement: Movement,
+        vision_obstruction: VisionObstruction,
+    ) -> bool {
         if self.grid.canonical(tile).is_none() {
             return false;
         }
-        let target = self.tile_mut(tile);
-        target.biome = biome;
-        target.impassable = impassable;
+        self.tile_mut(tile)
+            .set_biome(biome, movement, vision_obstruction);
         true
     }
 
@@ -214,16 +219,30 @@ impl Terrain {
         self.grid.canonical(tile).map(ChunkPos::of)
     }
 
-    /// Whether movement onto `tile` is blocked, by an obstacle or by an
+    /// How `tile` affects movement, combining its biome and any prop on it.
+    /// Tiles beyond the north and south edges count as impassable.
+    #[must_use]
+    pub fn movement(&self, tile: TilePos) -> Movement {
+        self.tile(tile).map_or(Movement::IMPASSABLE, Tile::movement)
+    }
+
+    /// How much `tile` obstructs vision, combining its biome and any prop on
+    /// it. Tiles beyond the north and south edges count as opaque.
+    #[must_use]
+    pub fn vision_obstruction(&self, tile: TilePos) -> VisionObstruction {
+        self.tile(tile)
+            .map_or(VisionObstruction::OPAQUE, Tile::vision_obstruction)
+    }
+
+    /// Whether movement onto `tile` is blocked, by an impassable prop or by an
     /// impassable biome. Tiles beyond the north and south edges count as
     /// blocked.
     #[must_use]
     pub fn is_blocked(&self, tile: TilePos) -> bool {
-        self.tile(tile)
-            .is_none_or(|tile| tile.impassable || tile.obstacle() != ObstacleCell::Empty)
+        self.movement(tile).is_impassable()
     }
 
-    /// The tiles of the largest region of unblocked tiles, joined by their
+    /// The tiles of the largest region of passable tiles, joined by their
     /// edges and across the seam, or `None` if every tile is blocked. On a
     /// tie, the region whose first tile comes first in row-major order.
     ///
@@ -243,43 +262,47 @@ impl Terrain {
         )
     }
 
-    /// Places `obstacle` with its anchor at `anchor` and its `footprint`
-    /// around it, across the seam and chunk boundaries if needed.
+    /// Places `prop` with its anchor at `anchor` and its `footprint` around
+    /// it, across the seam and chunk boundaries if needed, combining its
+    /// `movement` and `vision_obstruction` into every tile of the footprint.
     ///
     /// # Errors
     ///
     /// Returns an error, and changes nothing, if part of the footprint lies
-    /// beyond the north or south edge, or on a tile that already holds an
-    /// obstacle. An impassable tile can hold one.
-    pub fn place_obstacle(
+    /// beyond the north or south edge, or on a tile that already holds a prop.
+    /// An impassable biome tile can still hold a prop.
+    pub fn place_prop(
         &mut self,
         anchor: TilePos,
-        obstacle: ObstacleIndex,
+        prop: PropIndex,
         footprint: &Footprint,
+        movement: Movement,
+        vision_obstruction: VisionObstruction,
     ) -> Result<(), PlacementError> {
         let anchor = self
             .grid
             .canonical(anchor)
             .ok_or(PlacementError::BeyondEdge)?;
-        let mut cells = vec![(anchor, ObstacleCell::Anchor(obstacle))];
+        let mut cells = vec![(anchor, PropCell::Anchor(prop))];
         for &(offset, back) in footprint.others() {
             let tile = self
                 .grid
                 .translate(anchor, offset)
                 .ok_or(PlacementError::BeyondEdge)?;
-            cells.push((tile, ObstacleCell::Part(back)));
+            cells.push((tile, PropCell::Part(back)));
         }
         for (index, &(tile, _)) in cells.iter().enumerate() {
             let repeated = cells[..index].iter().any(|&(earlier, _)| earlier == tile);
             let taken = self
                 .tile(tile)
-                .is_some_and(|tile| tile.obstacle() != ObstacleCell::Empty);
+                .is_some_and(|tile| tile.prop() != PropCell::Empty);
             if repeated || taken {
-                return Err(PlacementError::Blocked(tile));
+                return Err(PlacementError::Occupied(tile));
             }
         }
         for (tile, cell) in cells {
-            self.tile_mut(tile).set_obstacle(cell);
+            self.tile_mut(tile)
+                .set_prop(cell, movement, vision_obstruction);
         }
         Ok(())
     }
@@ -333,7 +356,8 @@ mod tests {
                 vegetation: 0,
             },
             BiomeIndex(0),
-            false,
+            Movement::CLEAR,
+            VisionObstruction::NONE,
         )
     }
 
@@ -382,7 +406,7 @@ mod tests {
     /// Catches footprints that stop at the seam, or that are written on one
     /// side only.
     #[test]
-    fn a_footprint_across_the_seam_blocks_the_tiles_on_both_sides() {
+    fn a_footprint_across_the_seam_applies_to_the_tiles_on_both_sides() {
         let mut terrain = terrain(2, 1);
         let east_edge = terrain.grid().width() - 1;
         let footprint = Footprint::new([
@@ -391,19 +415,32 @@ mod tests {
             TileOffset::new(0, 1),
         ])
         .expect("a valid footprint");
+        let vision = VisionObstruction::from_percent(60).expect("valid");
         terrain
-            .place_obstacle(TilePos::new(east_edge, 5), ObstacleIndex(3), &footprint)
+            .place_prop(
+                TilePos::new(east_edge, 5),
+                PropIndex(3),
+                &footprint,
+                Movement::IMPASSABLE,
+                vision,
+            )
             .expect("free tiles");
-        for blocked in [(east_edge, 5), (0, 5), (1, 5), (east_edge, 6), (-1, 5)] {
-            let tile = TilePos::new(blocked.0, blocked.1);
+        for covered in [(east_edge, 5), (0, 5), (1, 5), (east_edge, 6), (-1, 5)] {
+            let tile = TilePos::new(covered.0, covered.1);
             assert!(terrain.is_blocked(tile), "{tile:?}");
+            assert_eq!(terrain.vision_obstruction(tile), vision, "{tile:?}");
         }
         for free in [(east_edge - 1, 5), (2, 5), (0, 6), (east_edge, 4)] {
             let tile = TilePos::new(free.0, free.1);
             assert!(!terrain.is_blocked(tile), "{tile:?}");
+            assert_eq!(
+                terrain.vision_obstruction(tile),
+                VisionObstruction::NONE,
+                "{tile:?}"
+            );
         }
-        let anchor_from_part = |tile| match terrain.tile(tile).map(Tile::obstacle) {
-            Some(ObstacleCell::Part(back)) => terrain.grid().translate(tile, back.into()),
+        let anchor_from_part = |tile| match terrain.tile(tile).map(Tile::prop) {
+            Some(PropCell::Part(back)) => terrain.grid().translate(tile, back.into()),
             other => panic!("{tile:?} holds {other:?}"),
         };
         let anchor = Some(TilePos::new(east_edge, 5));
@@ -411,7 +448,51 @@ mod tests {
         assert_eq!(anchor_from_part(TilePos::new(east_edge, 6)), anchor);
     }
 
-    /// Catches overlapping obstacles, footprints cut off at an edge, and
+    /// Catches passable props wrongly treated as blocked, or prop movement and
+    /// vision properties that fail to combine with the underlying biome.
+    #[test]
+    fn passable_and_slowing_props_combine_with_the_tile_biome() {
+        let biome_move = Movement::from_penalty_percent(20).expect("valid");
+        let biome_vision = VisionObstruction::from_percent(20).expect("valid");
+        let mut terrain = Terrain::new(1, 1, |tile| {
+            let mut base = marked(tile);
+            base.set_biome(BiomeIndex(0), biome_move, biome_vision);
+            base
+        })
+        .expect("a terrain with tiles");
+
+        let flower = TilePos::new(2, 2);
+        terrain
+            .place_prop(
+                flower,
+                PropIndex(0),
+                &Footprint::single_tile(),
+                Movement::CLEAR,
+                VisionObstruction::NONE,
+            )
+            .expect("free tile");
+        assert!(!terrain.is_blocked(flower));
+        assert_eq!(terrain.movement(flower), biome_move);
+        assert_eq!(terrain.vision_obstruction(flower), biome_vision);
+
+        let shrub = TilePos::new(4, 2);
+        let shrub_move = Movement::from_penalty_percent(50).expect("valid");
+        let shrub_vision = VisionObstruction::from_percent(50).expect("valid");
+        terrain
+            .place_prop(
+                shrub,
+                PropIndex(1),
+                &Footprint::single_tile(),
+                shrub_move,
+                shrub_vision,
+            )
+            .expect("free tile");
+        assert!(!terrain.is_blocked(shrub));
+        assert_eq!(terrain.movement(shrub).penalty_percent(), Some(80));
+        assert_eq!(terrain.vision_obstruction(shrub).percent(), 60);
+    }
+
+    /// Catches overlapping props, footprints cut off at an edge, and
     /// placements that fail halfway, leaving part of a footprint behind.
     #[test]
     fn a_placement_that_fails_changes_nothing() {
@@ -421,45 +502,78 @@ mod tests {
             .expect("a valid footprint");
         let rock = Footprint::single_tile();
         terrain
-            .place_obstacle(TilePos::new(6, 4), ObstacleIndex(0), &rock)
+            .place_prop(
+                TilePos::new(6, 4),
+                PropIndex(0),
+                &rock,
+                Movement::IMPASSABLE,
+                VisionObstruction::NONE,
+            )
             .expect("a free tile");
         let before = terrain.clone();
 
         assert_eq!(
-            terrain.place_obstacle(TilePos::new(4, 4), ObstacleIndex(1), &wide),
-            Err(PlacementError::Blocked(TilePos::new(6, 4)))
+            terrain.place_prop(
+                TilePos::new(4, 4),
+                PropIndex(1),
+                &wide,
+                Movement::IMPASSABLE,
+                VisionObstruction::NONE,
+            ),
+            Err(PlacementError::Occupied(TilePos::new(6, 4)))
         );
         let tall = Footprint::new([TileOffset::new(0, 1)]).expect("a valid footprint");
         assert_eq!(
-            terrain.place_obstacle(TilePos::new(9, bottom), ObstacleIndex(1), &tall),
+            terrain.place_prop(
+                TilePos::new(9, bottom),
+                PropIndex(1),
+                &tall,
+                Movement::IMPASSABLE,
+                VisionObstruction::NONE,
+            ),
             Err(PlacementError::BeyondEdge)
         );
         let around_the_world =
             Footprint::new([TileOffset::new(CHUNK_SIZE, 0)]).expect("a valid footprint");
         assert_eq!(
-            terrain.place_obstacle(TilePos::new(12, 4), ObstacleIndex(1), &around_the_world),
-            Err(PlacementError::Blocked(TilePos::new(12, 4)))
+            terrain.place_prop(
+                TilePos::new(12, 4),
+                PropIndex(1),
+                &around_the_world,
+                Movement::IMPASSABLE,
+                VisionObstruction::NONE,
+            ),
+            Err(PlacementError::Occupied(TilePos::new(12, 4)))
         );
         assert_eq!(terrain, before);
     }
 
     /// Catches an impassable biome that does not block movement, or that
-    /// keeps an obstacle off its tile, which would make placement depend on
-    /// more than footprints.
+    /// keeps a prop off its tile, which would make placement depend on more
+    /// than footprints.
     #[test]
-    fn an_impassable_tile_is_blocked_and_can_still_hold_an_obstacle() {
+    fn an_impassable_tile_is_blocked_and_can_still_hold_a_prop() {
         let water = TilePos::new(3, 3);
         let mut terrain = Terrain::new(1, 1, |tile| {
             let mut marked = marked(tile);
-            marked.impassable = tile == water;
+            if tile == water {
+                marked.set_biome(BiomeIndex(0), Movement::IMPASSABLE, VisionObstruction::NONE);
+            }
             marked
         })
         .expect("a terrain with tiles");
         assert!(terrain.is_blocked(water));
         assert!(!terrain.is_blocked(TilePos::new(3, 4)));
         terrain
-            .place_obstacle(water, ObstacleIndex(0), &Footprint::single_tile())
-            .expect("an impassable tile without an obstacle is free");
+            .place_prop(
+                water,
+                PropIndex(0),
+                &Footprint::single_tile(),
+                Movement::CLEAR,
+                VisionObstruction::NONE,
+            )
+            .expect("an impassable tile without a prop is free");
+        assert!(terrain.is_blocked(water));
     }
 
     /// Catches copies that grow with the terrain, and changes that reach a
@@ -473,7 +587,13 @@ mod tests {
 
         let tile = TilePos::new(CHUNK_SIZE + 3, 4);
         terrain
-            .place_obstacle(tile, ObstacleIndex(0), &Footprint::single_tile())
+            .place_prop(
+                tile,
+                PropIndex(0),
+                &Footprint::single_tile(),
+                Movement::IMPASSABLE,
+                VisionObstruction::NONE,
+            )
             .expect("a free tile");
         assert!(!snapshot.is_blocked(tile));
         assert!(terrain.is_blocked(tile));
@@ -504,8 +624,18 @@ mod tests {
         assert_eq!(terrain.chunk_stamp(ChunkPos { x: 0, y: 2 }), None);
 
         let untouched = terrain.chunk_stamp(ChunkPos { x: 0, y: 1 }).expect("valid");
-        assert!(terrain.set_biome(TilePos::new(CHUNK_SIZE + 1, 2), BiomeIndex(2), true));
-        assert!(!terrain.set_biome(TilePos::new(0, -1), BiomeIndex(2), true));
+        assert!(terrain.set_biome(
+            TilePos::new(CHUNK_SIZE + 1, 2),
+            BiomeIndex(2),
+            Movement::IMPASSABLE,
+            VisionObstruction::NONE,
+        ));
+        assert!(!terrain.set_biome(
+            TilePos::new(0, -1),
+            BiomeIndex(2),
+            Movement::IMPASSABLE,
+            VisionObstruction::NONE,
+        ));
 
         assert_ne!(terrain.chunk_stamp(ChunkPos { x: 1, y: 0 }), Some(before));
         assert_eq!(

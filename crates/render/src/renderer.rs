@@ -391,7 +391,7 @@ impl<'window> Renderer<'window> {
     }
 
     /// Records the world render pass: terrain (textured or flat), sorted
-    /// sprites, and the debug obstacle layer on top.
+    /// sprites, and the debug prop layer on top.
     fn draw_world(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -425,7 +425,7 @@ impl<'window> Renderer<'window> {
         self.sprite_pipeline
             .draw(&mut pass, &self.camera_bind_group);
 
-        self.draw_quads(&mut pass, quad_ranges.obstacle_marks);
+        self.draw_quads(&mut pass, quad_ranges.prop_marks);
     }
 
     fn draw_quads<'pass>(

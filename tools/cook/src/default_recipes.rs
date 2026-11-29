@@ -3,7 +3,7 @@
 //!
 //! The placeholder of every logical ID that the default content names. The
 //! grounds are named after the biomes that use them, and the sprites after
-//! the obstacle kinds. Patterns are decoration; water and peaks use patterns
+//! the prop kinds. Patterns are decoration; water and peaks use patterns
 //! that no passable ground uses.
 
 use expanse_assets::SEASONS;
@@ -92,7 +92,7 @@ fn grounds() -> Vec<GroundRecipe> {
 
 fn sprites() -> Vec<SpriteRecipe> {
     use Colours::Constant;
-    use Shape::{Boulder, Canopy, Capsule, Cone};
+    use Shape::{Boulder, Canopy, Capsule, Cone, Scatter};
     vec![
         sprite("rock", Constant([132, 128, 122]), Boulder, [1, 1], [0, 0]),
         sprite(
@@ -120,6 +120,27 @@ fn sprites() -> Vec<SpriteRecipe> {
         ),
         sprite("cactus", Constant([84, 140, 84]), Capsule, [1, 2], [0, 1]),
         sprite("shrub", seasonal([82, 130, 60]), Boulder, [1, 1], [0, 0]),
+        sprite(
+            "grass_tuft",
+            seasonal([94, 152, 66]),
+            Scatter,
+            [1, 1],
+            [0, 0],
+        ),
+        sprite(
+            "wildflower",
+            seasonal([230, 200, 74]),
+            Scatter,
+            [1, 1],
+            [0, 0],
+        ),
+        sprite(
+            "pebbles",
+            Constant([150, 144, 134]),
+            Scatter,
+            [1, 1],
+            [0, 0],
+        ),
         sprite(
             "wanderer",
             Constant([224, 143, 36]),

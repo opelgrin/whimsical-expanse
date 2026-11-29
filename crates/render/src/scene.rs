@@ -1,11 +1,11 @@
 //! Builds flat-colour world quads: flat biome/field terrain tiles and the
-//! debug obstacle layer (footprint shading and anchor marks).
+//! debug prop layer (footprint shading by passability, plus anchor marks).
 
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use expanse_core::grid::TilePos;
-use expanse_terrain::{ObstacleCell, Terrain};
+use expanse_terrain::{PropCell, Terrain};
 
 use crate::camera::{Camera, Viewport, VisibleTileRange};
 use crate::palette::{MapPalette, TerrainView};
@@ -20,11 +20,11 @@ pub(crate) struct QuadInstance {
 }
 
 /// Ranges within the quad instance buffer, drawn in separate passes around the
-/// sprite layer: flat terrain beneath sprites, and obstacle marks above them.
+/// sprite layer: flat terrain beneath sprites, and prop marks above them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct QuadRanges {
     pub flat_tiles: Range<u32>,
-    pub obstacle_marks: Range<u32>,
+    pub prop_marks: Range<u32>,
 }
 
 /// What the terrain shows, as the developer chose it.
@@ -32,8 +32,8 @@ pub(crate) struct QuadRanges {
 pub struct TerrainDisplay {
     /// What colours the tiles.
     pub view: TerrainView,
-    /// Whether the obstacle layer marks the tiles that obstacles block.
-    pub obstacles: bool,
+    /// Whether the prop layer marks the tiles that props occupy.
+    pub props: bool,
 }
 
 /// How the terrain is drawn.
@@ -45,13 +45,16 @@ pub struct TerrainStyle<'a> {
     pub display: TerrainDisplay,
 }
 
-/// Darkens every tile of an obstacle's footprint, so the footprint shows as
-/// a shape over any view.
-const OBSTACLE_SHADE: [f32; 4] = [0.0, 0.0, 0.0, 0.5];
+/// Shades an impassable prop footprint tile.
+const IMPASSABLE_PROP_SHADE: [f32; 4] = [0.55, 0.05, 0.05, 0.55];
+/// Shades a passable prop footprint tile with a movement penalty.
+const SLOWING_PROP_SHADE: [f32; 4] = [0.75, 0.45, 0.0, 0.45];
+/// Shades a clear (zero-penalty) prop footprint tile.
+const CLEAR_PROP_SHADE: [f32; 4] = [0.1, 0.55, 0.35, 0.35];
 /// Marks the anchor of a footprint, inside its shade.
 const ANCHOR_MARK: [f32; 4] = [0.85, 0.85, 0.80, 1.0];
 
-/// Rebuilds the visible flat terrain tiles and obstacle layer marks, reusing
+/// Rebuilds the visible flat terrain tiles and prop layer marks, reusing
 /// `instances`, and returns their disjoint ranges inside `instances`.
 pub(crate) fn build_instances(
     instances: &mut Vec<QuadInstance>,
@@ -64,20 +67,20 @@ pub(crate) fn build_instances(
     let Some(visible) = camera.visible_tiles(viewport) else {
         return QuadRanges {
             flat_tiles: 0..0,
-            obstacle_marks: 0..0,
+            prop_marks: 0..0,
         };
     };
     if style.display.view != TerrainView::Terrain {
         push_flat_tiles(instances, visible, terrain, style);
     }
     let flat_end = u32::try_from(instances.len()).expect("quad instance count fits in u32");
-    if style.display.obstacles {
-        push_obstacle_marks(instances, visible, terrain);
+    if style.display.props {
+        push_prop_marks(instances, visible, terrain);
     }
     let marks_end = u32::try_from(instances.len()).expect("quad instance count fits in u32");
     QuadRanges {
         flat_tiles: 0..flat_end,
-        obstacle_marks: flat_end..marks_end,
+        prop_marks: flat_end..marks_end,
     }
 }
 
@@ -108,9 +111,9 @@ fn push_flat_tiles(
     }
 }
 
-/// Pushes footprint shading and anchor marks for every visible obstacle tile,
+/// Pushes footprint shading and anchor marks for every visible prop tile,
 /// wrapping across the seam.
-fn push_obstacle_marks(
+fn push_prop_marks(
     instances: &mut Vec<QuadInstance>,
     visible: VisibleTileRange,
     terrain: &Terrain,
@@ -120,10 +123,15 @@ fn push_obstacle_marks(
             let Some(tile) = terrain.tile(TilePos::new(x, y)) else {
                 continue;
             };
-            let obstacle = tile.obstacle();
-            if obstacle == ObstacleCell::Empty {
+            let prop = tile.prop();
+            if prop == PropCell::Empty {
                 continue;
             }
+            let shade = match tile.movement().penalty_percent() {
+                None => IMPASSABLE_PROP_SHADE,
+                Some(0) => CLEAR_PROP_SHADE,
+                Some(_) => SLOWING_PROP_SHADE,
+            };
             #[expect(
                 clippy::cast_precision_loss,
                 reason = "visible tile coordinates fit within f32"
@@ -132,9 +140,9 @@ fn push_obstacle_marks(
             instances.push(QuadInstance {
                 origin,
                 size: [1.0, 1.0],
-                color: OBSTACLE_SHADE,
+                color: shade,
             });
-            if let ObstacleCell::Anchor(_) = obstacle {
+            if let PropCell::Anchor(_) = prop {
                 instances.push(QuadInstance {
                     origin: [origin[0] + 0.3, origin[1] + 0.3],
                     size: [0.4, 0.4],
@@ -154,8 +162,9 @@ mod tests {
     use expanse_core::asset::{GroundId, SpriteId};
     use expanse_core::grid::TileOffset;
     use expanse_terrain::{
-        BiomeDefinition, BiomeIndex, BiomeTable, FieldRanges, Fields, Footprint, ObstacleIndex,
-        ObstacleKindDefinition, Terrain, Tile,
+        BiomeDefinition, BiomeIndex, BiomeTable, FieldRanges, Fields, Footprint, Movement,
+        MovementDefinition, PropIndex, PropKindDefinition, SpriteLayer, Terrain, Tile,
+        VisionObstruction,
     };
 
     use crate::camera::{CameraConfig, WorldPoint};
@@ -169,8 +178,9 @@ mod tests {
             ranges,
             map_colour,
             ground: GroundId::new(name).expect("a valid name"),
-            impassable: false,
-            obstacles: Vec::new(),
+            movement: MovementDefinition::CLEAR,
+            vision_obstruction: 0.0,
+            props: Vec::new(),
         };
         let marked = FieldRanges {
             elevation: Some(0.0..1.0),
@@ -181,10 +191,13 @@ mod tests {
                 biome("east_edge", [200, 40, 40], marked),
                 biome("elsewhere", [40, 40, 200], FieldRanges::default()),
             ],
-            vec![ObstacleKindDefinition {
+            vec![PropKindDefinition {
                 name: "bar".to_owned(),
                 footprint: vec![TileOffset::new(1, 0)],
+                movement: MovementDefinition::Impassable,
+                vision_obstruction: 0.0,
                 sprite: SpriteId::new("bar").expect("a valid name"),
+                layer: SpriteLayer::Standing,
             }],
         )
         .expect("a valid table")
@@ -201,7 +214,12 @@ mod tests {
         };
         Terrain::new(1, 1, |tile| {
             let east_edge = tile.x == expanse_terrain::CHUNK_SIZE - 1;
-            Tile::new(fields, BiomeIndex(u16::from(!east_edge)), false)
+            Tile::new(
+                fields,
+                BiomeIndex(u16::from(!east_edge)),
+                Movement::CLEAR,
+                VisionObstruction::NONE,
+            )
         })
         .expect("a terrain with tiles")
     }
@@ -216,25 +234,31 @@ mod tests {
         Camera::new(config, terrain().grid(), WorldPoint::new(x, y)).expect("valid camera")
     }
 
-    fn style(palette: &MapPalette, view: TerrainView, obstacles: bool) -> TerrainStyle<'_> {
+    fn style(palette: &MapPalette, view: TerrainView, props: bool) -> TerrainStyle<'_> {
         TerrainStyle {
             palette,
-            display: TerrainDisplay { view, obstacles },
+            display: TerrainDisplay { view, props },
         }
     }
 
     /// Catches old quads remaining in the reused buffer when switching views or
-    /// turning off the obstacle layer, and verifies flat tiles and obstacle
-    /// marks occupy disjoint ranges so sprites can draw between them.
+    /// turning off the prop layer, and verifies flat tiles and prop marks
+    /// occupy disjoint ranges so sprites can draw between them.
     #[test]
-    fn rebuilding_discards_previous_quads_and_splits_flat_tiles_from_obstacle_marks() {
+    fn rebuilding_discards_previous_quads_and_splits_flat_tiles_from_prop_marks() {
         let palette = MapPalette::new(&table());
         let camera = camera(2.0, 1.5);
         let viewport = Viewport::new(40.0, 30.0);
         let mut terrain = terrain();
         let footprint = Footprint::new([TileOffset::new(1, 0)]).expect("valid footprint");
         terrain
-            .place_obstacle(TilePos::new(1, 1), ObstacleIndex(0), &footprint)
+            .place_prop(
+                TilePos::new(1, 1),
+                PropIndex(0),
+                &footprint,
+                Movement::IMPASSABLE,
+                VisionObstruction::NONE,
+            )
             .expect("free tiles");
 
         let mut reused = Vec::new();
@@ -245,15 +269,15 @@ mod tests {
             &terrain,
             &style(&palette, TerrainView::Biomes, true),
         );
-        // 2-tile obstacle produces 2 shade quads + 1 anchor mark = 3 quads.
+        // 2-tile prop produces 2 shade quads + 1 anchor mark = 3 quads.
         assert!(!both.flat_tiles.is_empty());
-        assert_eq!(both.obstacle_marks.len(), 3);
-        assert_eq!(both.flat_tiles.end, both.obstacle_marks.start);
+        assert_eq!(both.prop_marks.len(), 3);
+        assert_eq!(both.flat_tiles.end, both.prop_marks.start);
         assert_eq!(
-            usize::try_from(both.obstacle_marks.end).expect("fits"),
+            usize::try_from(both.prop_marks.end).expect("fits"),
             reused.len()
         );
-        let marks = &reused[usize::try_from(both.obstacle_marks.start).expect("fits")..];
+        let marks = &reused[usize::try_from(both.prop_marks.start).expect("fits")..];
         let close = |a: f32, b: f32| (a - b).abs() < 1e-6;
         assert!(
             marks.iter().any(|quad| {
@@ -273,7 +297,7 @@ mod tests {
             &style(&palette, TerrainView::Terrain, false),
         );
         assert_eq!(textured_only.flat_tiles, 0..0);
-        assert_eq!(textured_only.obstacle_marks, 0..0);
+        assert_eq!(textured_only.prop_marks, 0..0);
         assert_eq!(reused, []);
     }
 
@@ -301,7 +325,7 @@ mod tests {
             &style(&palette, TerrainView::Biomes, false),
         );
         assert_eq!(
-            ranges.obstacle_marks,
+            ranges.prop_marks,
             ranges.flat_tiles.end..ranges.flat_tiles.end
         );
 

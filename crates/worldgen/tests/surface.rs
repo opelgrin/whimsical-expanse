@@ -8,8 +8,8 @@ use expanse_core::asset::{GroundId, SpriteId};
 use expanse_core::grid::{TileOffset, TilePos};
 use expanse_core::region::Regions;
 use expanse_terrain::{
-    BiomeDefinition, BiomeObstacleDefinition, BiomeTable, Field, FieldRanges, ObstacleCell,
-    ObstacleKindDefinition, SEA_LEVEL, Terrain, Variation,
+    BiomeDefinition, BiomePropDefinition, BiomeTable, Field, FieldRanges, MovementDefinition,
+    PropCell, PropKindDefinition, SEA_LEVEL, SpriteLayer, Terrain, Variation,
 };
 use expanse_worldgen::{
     FieldParams, NoiseParams, SurfaceParams, TemperatureParams, generate_surface,
@@ -61,18 +61,20 @@ fn params() -> SurfaceParams {
 fn biome(
     name: &str,
     ranges: FieldRanges,
-    impassable: bool,
-    obstacles: &[(&str, f64)],
+    movement: MovementDefinition,
+    vision_obstruction: f64,
+    props: &[(&str, f64)],
 ) -> BiomeDefinition {
     BiomeDefinition {
         name: name.to_owned(),
         ranges,
         map_colour: [0, 0, 0],
         ground: GroundId::new(name).expect("a valid name"),
-        impassable,
-        obstacles: obstacles
+        movement,
+        vision_obstruction,
+        props: props
             .iter()
-            .map(|&(kind, density)| BiomeObstacleDefinition {
+            .map(|&(kind, density)| BiomePropDefinition {
                 kind: kind.to_owned(),
                 density,
                 variation: (kind == "single").then_some(Variation {
@@ -84,16 +86,22 @@ fn biome(
     }
 }
 
-/// A table with dense obstacles, several of them wider than a tile and
-/// listed by several biomes, so that footprints meet borders and each other.
+/// A table with dense props, several of them wider than a tile and listed by
+/// several biomes, so that footprints meet borders and each other.
 fn table() -> BiomeTable {
-    let kind = |name: &str, footprint: &[(i32, i32)]| ObstacleKindDefinition {
+    let kind = |name: &str,
+                footprint: &[(i32, i32)],
+                movement: MovementDefinition,
+                vision_obstruction: f64| PropKindDefinition {
         name: name.to_owned(),
         footprint: footprint
             .iter()
             .map(|&(dx, dy)| TileOffset::new(dx, dy))
             .collect(),
+        movement,
+        vision_obstruction,
         sprite: SpriteId::new(name).expect("a valid name"),
+        layer: SpriteLayer::Standing,
     };
     BiomeTable::new(
         vec![
@@ -103,7 +111,8 @@ fn table() -> BiomeTable {
                     elevation: Some(-1.0..0.0),
                     ..FieldRanges::default()
                 },
-                true,
+                MovementDefinition::Impassable,
+                0.0,
                 &[],
             ),
             biome(
@@ -112,7 +121,8 @@ fn table() -> BiomeTable {
                     elevation: Some(0.8..1.0),
                     ..FieldRanges::default()
                 },
-                false,
+                MovementDefinition::Passable(0.25),
+                0.2,
                 &[("square", 0.2), ("single", 0.2)],
             ),
             biome(
@@ -121,7 +131,8 @@ fn table() -> BiomeTable {
                     winter_temperature: Some(-150.0..-5.0),
                     ..FieldRanges::default()
                 },
-                false,
+                MovementDefinition::CLEAR,
+                0.0,
                 &[("long", 0.15), ("square", 0.1)],
             ),
             biome(
@@ -131,15 +142,32 @@ fn table() -> BiomeTable {
                     moisture: Some(0.3..1.0),
                     ..FieldRanges::default()
                 },
-                false,
+                MovementDefinition::CLEAR,
+                0.0,
                 &[("single", 0.4), ("long", 0.1)],
             ),
-            biome("open", FieldRanges::default(), false, &[("long", 0.1)]),
+            biome(
+                "open",
+                FieldRanges::default(),
+                MovementDefinition::CLEAR,
+                0.0,
+                &[("long", 0.1)],
+            ),
         ],
         vec![
-            kind("single", &[]),
-            kind("long", &[(1, 0), (2, 0)]),
-            kind("square", &[(1, 0), (0, 1), (1, 1)]),
+            kind("single", &[], MovementDefinition::Passable(0.5), 0.4),
+            kind(
+                "long",
+                &[(1, 0), (2, 0)],
+                MovementDefinition::Passable(0.75),
+                0.15,
+            ),
+            kind(
+                "square",
+                &[(1, 0), (0, 1), (1, 1)],
+                MovementDefinition::Impassable,
+                1.0,
+            ),
         ],
     )
     .expect("a valid table")
@@ -320,9 +348,9 @@ fn rows_further_from_the_equator_are_colder_with_a_wider_swing() {
     }
 }
 
-/// Catches tiles without a valid biome, an impassable flag that disagrees
-/// with the table, and clean-up that stops early or misses regions joined
-/// across the seam.
+/// Catches tiles without a valid biome, cached movement or vision properties
+/// that disagree with the table, and clean-up that stops early or misses
+/// regions joined across the seam.
 #[test]
 fn every_tile_has_a_biome_and_no_region_is_smaller_than_the_minimum() {
     let params = params();
@@ -330,10 +358,39 @@ fn every_tile_has_a_biome_and_no_region_is_smaller_than_the_minimum() {
     for seed in SEEDS {
         let terrain = generate(seed, &params);
         let grid = terrain.grid();
-        for (_, tile) in tiles(&terrain) {
-            let tile = terrain.tile(tile).expect("a tile");
+        for (_, pos) in tiles(&terrain) {
+            let tile = terrain.tile(pos).expect("a tile");
             assert!(usize::from(tile.biome.0) < table.biome_count());
-            assert_eq!(tile.impassable, table.biome(tile.biome).is_impassable());
+            let biome = table.biome(tile.biome);
+            let prop_kind = match tile.prop() {
+                PropCell::Empty => None,
+                PropCell::Anchor(kind) => Some(kind),
+                PropCell::Part(back) => {
+                    let anchor = grid.translate(pos, back.into()).expect("valid anchor");
+                    match terrain.tile(anchor).expect("anchor tile").prop() {
+                        PropCell::Anchor(kind) => Some(kind),
+                        other => panic!("seed {seed}: anchor {anchor:?} holds {other:?}"),
+                    }
+                }
+            };
+            let (expected_movement, expected_vision) = match prop_kind {
+                None => (biome.movement(), biome.vision_obstruction()),
+                Some(kind) => {
+                    let prop = table.prop_kind(kind);
+                    (
+                        biome.movement().combine(prop.movement()),
+                        biome
+                            .vision_obstruction()
+                            .combine(prop.vision_obstruction()),
+                    )
+                }
+            };
+            assert_eq!(tile.movement(), expected_movement, "seed {seed}: {pos:?}");
+            assert_eq!(
+                tile.vision_obstruction(),
+                expected_vision,
+                "seed {seed}: {pos:?}"
+            );
         }
         let regions = Regions::find(grid, |index| {
             Some(terrain.tile(grid.tile_at(index)).expect("a tile").biome)
@@ -346,25 +403,24 @@ fn every_tile_has_a_biome_and_no_region_is_smaller_than_the_minimum() {
 }
 
 /// Catches overlapping footprints, footprints cut off or written wrongly,
-/// obstacles in a biome that does not list them, and parts without an
-/// anchor. Rebuilds every footprint from its anchor and the table.
+/// props in a biome that does not list them, and parts without an anchor.
+/// Rebuilds every footprint from its anchor and the table.
 #[test]
 fn footprints_never_overlap_and_lie_in_biomes_that_list_their_kind() {
     let params = params();
     let table = table();
-    let mut wide_obstacles = 0;
+    let mut wide_props = 0;
     for seed in SEEDS {
         let terrain = generate(seed, &params);
         let grid = terrain.grid();
         let mut claimed = vec![false; grid.tile_count()];
         for (_, anchor) in tiles(&terrain) {
-            let ObstacleCell::Anchor(kind) = terrain.tile(anchor).expect("a tile").obstacle()
-            else {
+            let PropCell::Anchor(kind) = terrain.tile(anchor).expect("a tile").prop() else {
                 continue;
             };
-            let footprint = table.obstacle_kind(kind).footprint();
+            let footprint = table.prop_kind(kind).footprint();
             if footprint.offsets().count() > 1 {
-                wide_obstacles += 1;
+                wide_props += 1;
             }
             for offset in footprint.offsets() {
                 let part = grid
@@ -375,28 +431,25 @@ fn footprints_never_overlap_and_lie_in_biomes_that_list_their_kind() {
                 claimed[index] = true;
                 let tile = terrain.tile(part).expect("a tile");
                 if offset != TileOffset::new(0, 0) {
-                    let ObstacleCell::Part(back) = tile.obstacle() else {
-                        panic!("seed {seed}: {part:?} holds {:?}", tile.obstacle());
+                    let PropCell::Part(back) = tile.prop() else {
+                        panic!("seed {seed}: {part:?} holds {:?}", tile.prop());
                     };
                     assert_eq!(grid.translate(part, back.into()), Some(anchor));
                 }
                 let lists = table
                     .biome(tile.biome)
-                    .obstacles()
+                    .props()
                     .iter()
-                    .any(|obstacle| obstacle.kind == kind);
+                    .any(|prop| prop.kind == kind);
                 assert!(lists, "seed {seed}: {part:?}");
             }
         }
         for (index, tile) in tiles(&terrain) {
-            let empty = terrain.tile(tile).expect("a tile").obstacle() == ObstacleCell::Empty;
+            let empty = terrain.tile(tile).expect("a tile").prop() == PropCell::Empty;
             assert_eq!(!empty, claimed[index], "seed {seed}: {tile:?}");
         }
     }
-    assert!(
-        wide_obstacles > 0,
-        "no footprint of several tiles was tested"
-    );
+    assert!(wide_props > 0, "no footprint of several tiles was tested");
 }
 
 /// Catches invalid parameters that would panic or generate nonsense instead

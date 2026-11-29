@@ -1,24 +1,23 @@
-//! The obstacle pass: places the obstacles of each biome.
+//! The prop pass: places the props of each biome.
 
 use expanse_core::rng::{stream_key, unit_interval};
-use expanse_terrain::{BiomeIndex, BiomeTable, ObstacleIndex, Terrain};
+use expanse_terrain::{BiomeIndex, BiomeTable, PropIndex, Terrain};
 use rayon::prelude::*;
 
 use crate::noise::Noise;
 use crate::params::NoiseParams;
 use crate::space::{Space, stream};
 
-/// Places obstacles, visiting the tiles in row-major order.
+/// Places props, visiting the tiles in row-major order.
 ///
-/// For each obstacle kind of the tile's biome, a draw from randomness derived
-/// from the seed, the tile and the kind decides whether the tile anchors one,
-/// with the kind's density, varied by its variation, as the chance. The
-/// obstacle is placed only if every tile of its footprint is free and has a
-/// biome that lists the kind. Otherwise it is skipped, so the density is an
-/// upper bound.
+/// For each prop kind of the tile's biome, a draw from randomness derived from
+/// the seed, the tile and the kind decides whether the tile anchors one, with
+/// the kind's density, varied by its variation, as the chance. The prop is
+/// placed only if every tile of its footprint is free and has a biome that
+/// lists the kind. Otherwise it is skipped, so the density is an upper bound.
 ///
 /// The draws and the biome checks depend only on the tile, so they are
-/// computed in parallel. Whether a footprint is free depends on the obstacles
+/// computed in parallel. Whether a footprint is free depends on the props
 /// placed before it, so placing them is sequential, in row-major order.
 pub(crate) fn place(
     terrain: &mut Terrain,
@@ -33,9 +32,15 @@ pub(crate) fn place(
         if placed_at == Some(index) {
             continue;
         }
-        let footprint = table.obstacle_kind(kind).footprint();
+        let prop = table.prop_kind(kind);
         if terrain
-            .place_obstacle(grid.tile_at(index), kind, footprint)
+            .place_prop(
+                grid.tile_at(index),
+                kind,
+                prop.footprint(),
+                prop.movement(),
+                prop.vision_obstruction(),
+            )
             .is_ok()
         {
             placed_at = Some(index);
@@ -43,22 +48,18 @@ pub(crate) fn place(
     }
 }
 
-/// The obstacles that may be placed, by row-major index of their anchor and
-/// in the order of the anchor's biome's list: those whose draw succeeds and
-/// whose footprint lies in biomes that list their kind.
-fn candidates(
-    space: &Space,
-    table: &BiomeTable,
-    biomes: &[BiomeIndex],
-) -> Vec<(usize, ObstacleIndex)> {
+/// The props that may be placed, by row-major index of their anchor and in the
+/// order of the anchor's biome's list: those whose draw succeeds and whose
+/// footprint lies in biomes that list their kind.
+fn candidates(space: &Space, table: &BiomeTable, biomes: &[BiomeIndex]) -> Vec<(usize, PropIndex)> {
     let grid = space.grid();
-    let draws = space.stream(&[stream::OBSTACLE]);
-    let lists_kind = |biome: BiomeIndex, kind: ObstacleIndex| {
+    let draws = space.stream(&[stream::PROP]);
+    let lists_kind = |biome: BiomeIndex, kind: PropIndex| {
         table
             .biome(biome)
-            .obstacles()
+            .props()
             .iter()
-            .any(|obstacle| obstacle.kind == kind)
+            .any(|prop| prop.kind == kind)
     };
     let variations = variation_noises(space, table);
 
@@ -71,39 +72,39 @@ fn candidates(
             let lists_kind = &lists_kind;
             table
                 .biome(biome)
-                .obstacles()
+                .props()
                 .iter()
                 .enumerate()
-                .filter(move |&(position, obstacle)| {
+                .filter(move |&(position, prop)| {
                     let variation = variations[position]
                         .as_ref()
                         .map_or(0.0, |(noise, strength)| strength * noise.at(space, index));
-                    let chance = obstacle.density * (1.0 + variation);
+                    let chance = prop.density * (1.0 + variation);
                     let draw = stream_key(
                         draws,
                         &[
                             i64::from(anchor.x).cast_unsigned(),
                             i64::from(anchor.y).cast_unsigned(),
-                            u64::from(obstacle.kind.0),
+                            u64::from(prop.kind.0),
                         ],
                     );
                     unit_interval(draw) < chance
                 })
-                .filter(move |(_, obstacle)| {
-                    let footprint = table.obstacle_kind(obstacle.kind).footprint();
+                .filter(move |(_, prop)| {
+                    let footprint = table.prop_kind(prop.kind).footprint();
                     footprint.offsets().all(|offset| {
                         grid.translate(anchor, offset)
                             .and_then(|tile| grid.index(tile))
-                            .is_some_and(|tile| lists_kind(biomes[tile], obstacle.kind))
+                            .is_some_and(|tile| lists_kind(biomes[tile], prop.kind))
                     })
                 })
-                .map(move |(_, obstacle)| (index, obstacle.kind))
+                .map(move |(_, prop)| (index, prop.kind))
         })
         .collect()
 }
 
-/// For each biome, and each of its obstacle kinds, the noise of its variation
-/// and the variation's strength, if it has one.
+/// For each biome, and each of its prop kinds, the noise of its variation and
+/// the variation's strength, if it has one.
 fn variation_noises(space: &Space, table: &BiomeTable) -> Vec<Vec<Option<(Noise, f64)>>> {
     (0..table.biome_count())
         .map(|biome| {
@@ -111,14 +112,14 @@ fn variation_noises(space: &Space, table: &BiomeTable) -> Vec<Vec<Option<(Noise,
                 BiomeIndex(u16::try_from(biome).expect("a table has fewer than 2^16 biomes"));
             table
                 .biome(index)
-                .obstacles()
+                .props()
                 .iter()
-                .map(|obstacle| {
-                    let variation = obstacle.variation?;
+                .map(|prop| {
+                    let variation = prop.variation?;
                     let seed = space.stream(&[
-                        stream::OBSTACLE_VARIATION,
+                        stream::PROP_VARIATION,
                         u64::from(index.0),
-                        u64::from(obstacle.kind.0),
+                        u64::from(prop.kind.0),
                     ]);
                     let params = NoiseParams {
                         scale_tiles: variation.scale_tiles,

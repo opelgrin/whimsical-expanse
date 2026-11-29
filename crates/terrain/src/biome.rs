@@ -1,9 +1,9 @@
-//! The biome table and the obstacle kinds: content that gives the terrain its
+//! The biome table and the prop kinds: content that gives the terrain its
 //! meaning.
 //!
-//! The engine never names a biome or an obstacle kind. Content supplies them
-//! as definitions, in units a person can read, and [`BiomeTable::new`]
-//! checks and converts them.
+//! The engine never names a biome or a prop kind. Content supplies them as
+//! definitions, in units a person can read, and [`BiomeTable::new`] checks and
+//! converts them.
 
 use std::error::Error;
 use std::fmt;
@@ -13,8 +13,10 @@ use expanse_core::asset::{GroundId, SpriteId};
 use expanse_core::grid::TileOffset;
 
 use crate::field::{Field, Fields};
-use crate::obstacle::{Footprint, InvalidFootprint};
-use crate::tile::{BiomeIndex, ObstacleIndex};
+use crate::prop::{
+    Footprint, InvalidFootprint, Movement, MovementDefinition, SpriteLayer, VisionObstruction,
+};
+use crate::tile::{BiomeIndex, PropIndex};
 
 /// A biome, as content defines it.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,10 +29,13 @@ pub struct BiomeDefinition {
     pub map_colour: [u8; 3],
     /// What the biome's ground looks like.
     pub ground: GroundId,
-    /// Whether the biome blocks movement, as water does.
-    pub impassable: bool,
-    /// The obstacles placed in the biome.
-    pub obstacles: Vec<BiomeObstacleDefinition>,
+    /// How the biome's ground affects movement (impassable, clear or penalty).
+    pub movement: MovementDefinition,
+    /// How much the biome's terrain obstructs vision, from `0.0` (none) to
+    /// `1.0` (opaque).
+    pub vision_obstruction: f64,
+    /// The props placed in the biome.
+    pub props: Vec<BiomePropDefinition>,
 }
 
 /// The range of each field that a biome accepts, in the field's unit (see
@@ -58,20 +63,20 @@ impl FieldRanges {
     }
 }
 
-/// An obstacle kind placed in a biome, as content defines it.
+/// A prop kind placed in a biome, as content defines it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct BiomeObstacleDefinition {
-    /// The name of the obstacle kind.
+pub struct BiomePropDefinition {
+    /// The name of the prop kind.
     pub kind: String,
-    /// The chance that a tile of the biome anchors an obstacle of this kind,
-    /// on average over the biome.
+    /// The chance that a tile of the biome anchors a prop of this kind, on
+    /// average over the biome.
     pub density: f64,
     /// How the density varies from place to place, if it does.
     pub variation: Option<Variation>,
 }
 
-/// Smooth variation of an obstacle kind's density, which groups obstacles:
-/// groves in open land, clearings in woods, clusters of rocks.
+/// Smooth variation of a prop kind's density, which groups props: groves in
+/// open land, clearings in woods, clusters of rocks or patches of wildflowers.
 ///
 /// Where the variation's noise is `n`, between −1 and 1, the chance is the
 /// density times `1 + strength × n`. The average stays the density.
@@ -83,26 +88,33 @@ pub struct Variation {
     pub strength: f64,
 }
 
-/// A kind of obstacle, as content defines it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ObstacleKindDefinition {
+/// A kind of prop, as content defines it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PropKindDefinition {
     /// The stable name.
     pub name: String,
-    /// The tiles the obstacle blocks besides its anchor, as offsets from the
-    /// anchor. Empty for an obstacle of one tile.
+    /// The tiles the prop occupies besides its anchor, as offsets from the
+    /// anchor. Empty for a prop of one tile.
     pub footprint: Vec<TileOffset>,
-    /// What the obstacle looks like.
+    /// How the prop affects movement (impassable, clear or penalty).
+    pub movement: MovementDefinition,
+    /// How much the prop obstructs vision, from `0.0` (none) to `1.0`
+    /// (opaque).
+    pub vision_obstruction: f64,
+    /// What the prop looks like.
     pub sprite: SpriteId,
+    /// Which vertical draw layer the prop's sprite belongs to.
+    pub layer: SpriteLayer,
 }
 
-/// The biomes, in order, and the obstacle kinds they place.
+/// The biomes, in order, and the prop kinds they place.
 ///
 /// A tile takes the first biome whose ranges all contain its fields. The
 /// last biome has no ranges, so every tile gets one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BiomeTable {
     biomes: Vec<Biome>,
-    obstacle_kinds: Vec<ObstacleKind>,
+    prop_kinds: Vec<PropKind>,
 }
 
 /// A biome of a [`BiomeTable`].
@@ -114,8 +126,9 @@ pub struct Biome {
     ranges: [Option<Range<u32>>; Field::ALL.len()],
     map_colour: [u8; 3],
     ground: GroundId,
-    impassable: bool,
-    obstacles: Vec<BiomeObstacle>,
+    movement: Movement,
+    vision_obstruction: VisionObstruction,
+    props: Vec<BiomeProp>,
 }
 
 impl Biome {
@@ -137,16 +150,22 @@ impl Biome {
         &self.ground
     }
 
-    /// Whether the biome blocks movement.
+    /// How the biome's ground affects movement.
     #[must_use]
-    pub const fn is_impassable(&self) -> bool {
-        self.impassable
+    pub const fn movement(&self) -> Movement {
+        self.movement
     }
 
-    /// The obstacle kinds placed in the biome, in the order content lists them.
+    /// How much the biome's terrain obstructs vision.
     #[must_use]
-    pub fn obstacles(&self) -> &[BiomeObstacle] {
-        &self.obstacles
+    pub const fn vision_obstruction(&self) -> VisionObstruction {
+        self.vision_obstruction
+    }
+
+    /// The prop kinds placed in the biome, in the order content lists them.
+    #[must_use]
+    pub fn props(&self) -> &[BiomeProp] {
+        &self.props
     }
 
     /// Whether every range of the biome contains the field's value.
@@ -159,44 +178,65 @@ impl Biome {
     }
 }
 
-/// An obstacle kind placed in a biome, checked.
+/// A prop kind placed in a biome, checked.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BiomeObstacle {
-    /// The obstacle kind.
-    pub kind: ObstacleIndex,
-    /// The average chance that a tile anchors an obstacle of this kind,
-    /// between 0 and 1.
+pub struct BiomeProp {
+    /// The prop kind.
+    pub kind: PropIndex,
+    /// The average chance that a tile anchors a prop of this kind, between 0
+    /// and 1.
     pub density: f64,
     /// How the density varies, if it does. It never takes the chance below 0
     /// or above 1.
     pub variation: Option<Variation>,
 }
 
-/// An obstacle kind of a [`BiomeTable`].
+/// A prop kind of a [`BiomeTable`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ObstacleKind {
+pub struct PropKind {
     name: String,
     footprint: Footprint,
+    movement: Movement,
+    vision_obstruction: VisionObstruction,
     sprite: SpriteId,
+    layer: SpriteLayer,
 }
 
-impl ObstacleKind {
+impl PropKind {
     /// The stable name.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// The tiles the obstacle blocks.
+    /// The tiles the prop occupies.
     #[must_use]
     pub const fn footprint(&self) -> &Footprint {
         &self.footprint
     }
 
-    /// What the obstacle looks like.
+    /// How the prop affects movement.
+    #[must_use]
+    pub const fn movement(&self) -> Movement {
+        self.movement
+    }
+
+    /// How much the prop obstructs vision.
+    #[must_use]
+    pub const fn vision_obstruction(&self) -> VisionObstruction {
+        self.vision_obstruction
+    }
+
+    /// What the prop looks like.
     #[must_use]
     pub const fn sprite(&self) -> &SpriteId {
         &self.sprite
+    }
+
+    /// Which vertical draw layer the prop's sprite belongs to.
+    #[must_use]
+    pub const fn layer(&self) -> SpriteLayer {
+        self.layer
     }
 }
 
@@ -206,15 +246,15 @@ impl BiomeTable {
     /// # Errors
     ///
     /// Returns an error naming the problem if the table is empty, if its last
-    /// biome has ranges, if a name repeats, if a range or a density lies
-    /// outside its unit or a variation could take the chance below 0 or above
-    /// 1, if a biome names an unknown obstacle kind, or if a footprint is
-    /// invalid.
+    /// biome has ranges, if a name repeats, if a range, density, movement
+    /// penalty or vision obstruction lies outside its unit or a variation
+    /// could take the chance below 0 or above 1, if a biome names an unknown
+    /// prop kind, or if a footprint is invalid.
     pub fn new(
         biomes: Vec<BiomeDefinition>,
-        obstacle_kinds: Vec<ObstacleKindDefinition>,
+        prop_kinds: Vec<PropKindDefinition>,
     ) -> Result<Self, InvalidBiomeTable> {
-        let obstacle_kinds = check_obstacle_kinds(obstacle_kinds)?;
+        let prop_kinds = check_prop_kinds(prop_kinds)?;
         let last = biomes.last().ok_or(InvalidBiomeTable::NoBiomes)?;
         if Field::ALL
             .iter()
@@ -230,11 +270,11 @@ impl BiomeTable {
             if checked.iter().any(|earlier| earlier.name == biome.name) {
                 return Err(InvalidBiomeTable::RepeatedName(biome.name));
             }
-            checked.push(check_biome(biome, &obstacle_kinds)?);
+            checked.push(check_biome(biome, &prop_kinds)?);
         }
         Ok(Self {
             biomes: checked,
-            obstacle_kinds,
+            prop_kinds,
         })
     }
 
@@ -270,30 +310,30 @@ impl BiomeTable {
         self.biomes.len()
     }
 
-    /// The obstacle kind at `index`.
+    /// The prop kind at `index`.
     ///
     /// # Panics
     ///
-    /// Panics if the table has no obstacle kind at `index`.
+    /// Panics if the table has no prop kind at `index`.
     #[must_use]
-    pub fn obstacle_kind(&self, index: ObstacleIndex) -> &ObstacleKind {
-        &self.obstacle_kinds[usize::from(index.0)]
+    pub fn prop_kind(&self, index: PropIndex) -> &PropKind {
+        &self.prop_kinds[usize::from(index.0)]
     }
 
-    /// The number of obstacle kinds.
+    /// The number of prop kinds.
     #[must_use]
-    pub const fn obstacle_kind_count(&self) -> usize {
-        self.obstacle_kinds.len()
+    pub const fn prop_kind_count(&self) -> usize {
+        self.prop_kinds.len()
     }
 }
 
-fn check_obstacle_kinds(
-    definitions: Vec<ObstacleKindDefinition>,
-) -> Result<Vec<ObstacleKind>, InvalidBiomeTable> {
+fn check_prop_kinds(
+    definitions: Vec<PropKindDefinition>,
+) -> Result<Vec<PropKind>, InvalidBiomeTable> {
     if u16::try_from(definitions.len()).is_err() {
-        return Err(InvalidBiomeTable::TooManyObstacleKinds);
+        return Err(InvalidBiomeTable::TooManyPropKinds);
     }
-    let mut kinds: Vec<ObstacleKind> = Vec::with_capacity(definitions.len());
+    let mut kinds: Vec<PropKind> = Vec::with_capacity(definitions.len());
     for definition in definitions {
         if kinds.iter().any(|earlier| earlier.name == definition.name) {
             return Err(InvalidBiomeTable::RepeatedName(definition.name));
@@ -304,10 +344,22 @@ fn check_obstacle_kinds(
                 error,
             }
         })?;
-        kinds.push(ObstacleKind {
+        let movement = Movement::from_definition(definition.movement).ok_or_else(|| {
+            InvalidBiomeTable::InvalidPropMovement {
+                kind: definition.name.clone(),
+            }
+        })?;
+        let vision_obstruction = VisionObstruction::from_share(definition.vision_obstruction)
+            .ok_or_else(|| InvalidBiomeTable::InvalidPropVision {
+                kind: definition.name.clone(),
+            })?;
+        kinds.push(PropKind {
             name: definition.name,
             footprint,
+            movement,
+            vision_obstruction,
             sprite: definition.sprite,
+            layer: definition.layer,
         });
     }
     Ok(kinds)
@@ -315,9 +367,18 @@ fn check_obstacle_kinds(
 
 fn check_biome(
     definition: BiomeDefinition,
-    obstacle_kinds: &[ObstacleKind],
+    prop_kinds: &[PropKind],
 ) -> Result<Biome, InvalidBiomeTable> {
     let name = definition.name;
+    let movement = Movement::from_definition(definition.movement).ok_or_else(|| {
+        InvalidBiomeTable::InvalidBiomeMovement {
+            biome: name.clone(),
+        }
+    })?;
+    let vision_obstruction = VisionObstruction::from_share(definition.vision_obstruction)
+        .ok_or_else(|| InvalidBiomeTable::InvalidBiomeVision {
+            biome: name.clone(),
+        })?;
     let mut ranges = [const { None }; Field::ALL.len()];
     for (slot, field) in ranges.iter_mut().zip(Field::ALL) {
         let Some(range) = definition.ranges.get(field) else {
@@ -334,33 +395,31 @@ fn check_biome(
         }
         *slot = Some(start..end);
     }
-    let mut obstacles = Vec::with_capacity(definition.obstacles.len());
-    for obstacle in definition.obstacles {
-        let position = obstacle_kinds
-            .iter()
-            .position(|kind| kind.name == obstacle.kind);
-        let invalid = |problem| InvalidBiomeTable::InvalidObstacle {
+    let mut props = Vec::with_capacity(definition.props.len());
+    for prop in definition.props {
+        let position = prop_kinds.iter().position(|kind| kind.name == prop.kind);
+        let invalid = |problem| InvalidBiomeTable::InvalidProp {
             biome: name.clone(),
-            kind: obstacle.kind.clone(),
+            kind: prop.kind.clone(),
             problem,
         };
-        let position = position.ok_or_else(|| invalid(ObstacleProblem::UnknownKind))?;
-        if !(0.0..=1.0).contains(&obstacle.density) {
-            return Err(invalid(ObstacleProblem::DensityOutsideZeroToOne));
+        let position = position.ok_or_else(|| invalid(PropProblem::UnknownKind))?;
+        if !(0.0..=1.0).contains(&prop.density) {
+            return Err(invalid(PropProblem::DensityOutsideZeroToOne));
         }
-        if let Some(variation) = obstacle.variation {
-            let highest = obstacle.density * (1.0 + variation.strength);
+        if let Some(variation) = prop.variation {
+            let highest = prop.density * (1.0 + variation.strength);
             if !(variation.scale_tiles > 0.0 && variation.scale_tiles.is_finite()) {
-                return Err(invalid(ObstacleProblem::VariationScaleNotPositive));
+                return Err(invalid(PropProblem::VariationScaleNotPositive));
             }
             if !((0.0..=1.0).contains(&variation.strength) && highest <= 1.0) {
-                return Err(invalid(ObstacleProblem::VariationOutsideZeroToOne));
+                return Err(invalid(PropProblem::VariationOutsideZeroToOne));
             }
         }
-        obstacles.push(BiomeObstacle {
-            kind: ObstacleIndex(u16::try_from(position).expect("checked above")),
-            density: obstacle.density,
-            variation: obstacle.variation,
+        props.push(BiomeProp {
+            kind: PropIndex(u16::try_from(position).expect("checked above")),
+            density: prop.density,
+            variation: prop.variation,
         });
     }
     Ok(Biome {
@@ -368,8 +427,9 @@ fn check_biome(
         ranges,
         map_colour: definition.map_colour,
         ground: definition.ground,
-        impassable: definition.impassable,
-        obstacles,
+        movement,
+        vision_obstruction,
+        props,
     })
 }
 
@@ -381,31 +441,39 @@ pub enum InvalidBiomeTable {
     /// The last biome, named here, has ranges, so some tiles might get no
     /// biome.
     LastBiomeHasRanges(String),
-    /// Two biomes, or two obstacle kinds, have this name.
+    /// Two biomes, or two prop kinds, have this name.
     RepeatedName(String),
     /// The table has more biomes than a tile can refer to.
     TooManyBiomes,
-    /// The table has more obstacle kinds than a tile can refer to.
-    TooManyObstacleKinds,
+    /// The table has more prop kinds than a tile can refer to.
+    TooManyPropKinds,
     /// A range is empty, or lies outside its field's unit.
     InvalidRange { biome: String, field: Field },
-    /// An obstacle kind of a biome cannot be placed as defined.
-    InvalidObstacle {
+    /// A biome's movement penalty is outside `0.0..=Movement::MAX_PENALTY`.
+    InvalidBiomeMovement { biome: String },
+    /// A biome's vision obstruction is outside `0.0..=1.0`.
+    InvalidBiomeVision { biome: String },
+    /// A prop kind of a biome cannot be placed as defined.
+    InvalidProp {
         biome: String,
         kind: String,
-        problem: ObstacleProblem,
+        problem: PropProblem,
     },
-    /// An obstacle kind's footprint is invalid.
+    /// A prop kind's footprint is invalid.
     InvalidFootprint {
         kind: String,
         error: InvalidFootprint,
     },
+    /// A prop kind's movement penalty is outside `0.0..=Movement::MAX_PENALTY`.
+    InvalidPropMovement { kind: String },
+    /// A prop kind's vision obstruction is outside `0.0..=1.0`.
+    InvalidPropVision { kind: String },
 }
 
-/// What is wrong with an obstacle kind of a biome.
+/// What is wrong with a prop kind of a biome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ObstacleProblem {
-    /// No obstacle kind has the name.
+pub enum PropProblem {
+    /// No prop kind has the name.
     UnknownKind,
     /// The density is not between 0 and 1.
     DensityOutsideZeroToOne,
@@ -425,31 +493,46 @@ impl fmt::Display for InvalidBiomeTable {
             ),
             Self::RepeatedName(name) => write!(f, "the name `{name}` is used twice"),
             Self::TooManyBiomes => write!(f, "the biome table has more than 65,535 biomes"),
-            Self::TooManyObstacleKinds => write!(f, "there are more than 65,535 obstacle kinds"),
+            Self::TooManyPropKinds => write!(f, "there are more than 65,535 prop kinds"),
             Self::InvalidRange { biome, field } => write!(
                 f,
                 "biome `{biome}`: the {field:?} range is empty or outside the field's unit"
             ),
-            Self::InvalidObstacle {
+            Self::InvalidBiomeMovement { biome } => write!(
+                f,
+                "biome `{biome}`: movement penalty must lie in 0.0..={}",
+                Movement::MAX_PENALTY
+            ),
+            Self::InvalidBiomeVision { biome } => write!(
+                f,
+                "biome `{biome}`: vision obstruction must lie in 0.0..=1.0"
+            ),
+            Self::InvalidProp {
                 biome,
                 kind,
                 problem,
             } => {
                 let problem = match problem {
-                    ObstacleProblem::UnknownKind => "no obstacle kind has this name",
-                    ObstacleProblem::DensityOutsideZeroToOne => {
-                        "the density is not between 0 and 1"
-                    }
-                    ObstacleProblem::VariationScaleNotPositive => {
+                    PropProblem::UnknownKind => "no prop kind has this name",
+                    PropProblem::DensityOutsideZeroToOne => "the density is not between 0 and 1",
+                    PropProblem::VariationScaleNotPositive => {
                         "the variation's scale is not a positive number of tiles"
                     }
-                    ObstacleProblem::VariationOutsideZeroToOne => {
+                    PropProblem::VariationOutsideZeroToOne => {
                         "the variation could take the chance below 0 or above 1"
                     }
                 };
-                write!(f, "biome `{biome}`, obstacle `{kind}`: {problem}")
+                write!(f, "biome `{biome}`, prop `{kind}`: {problem}")
             }
-            Self::InvalidFootprint { kind, error } => write!(f, "obstacle `{kind}`: {error}"),
+            Self::InvalidFootprint { kind, error } => write!(f, "prop `{kind}`: {error}"),
+            Self::InvalidPropMovement { kind } => write!(
+                f,
+                "prop `{kind}`: movement penalty must lie in 0.0..={}",
+                Movement::MAX_PENALTY
+            ),
+            Self::InvalidPropVision { kind } => {
+                write!(f, "prop `{kind}`: vision obstruction must lie in 0.0..=1.0")
+            }
         }
     }
 }
@@ -471,8 +554,9 @@ mod tests {
             ranges,
             map_colour: [0, 0, 0],
             ground: GroundId::new("ground").expect("a valid name"),
-            impassable: false,
-            obstacles: Vec::new(),
+            movement: MovementDefinition::CLEAR,
+            vision_obstruction: 0.0,
+            props: Vec::new(),
         }
     }
 
@@ -544,13 +628,16 @@ mod tests {
     #[test]
     fn rejects_tables_that_cannot_classify_or_place() {
         let any = || biome("any", FieldRanges::default());
-        let rock = || ObstacleKindDefinition {
+        let rock = || PropKindDefinition {
             name: "rock".to_owned(),
             footprint: Vec::new(),
+            movement: MovementDefinition::Impassable,
+            vision_obstruction: 0.0,
             sprite: SpriteId::new("rock").expect("a valid name"),
+            layer: SpriteLayer::Standing,
         };
-        let with_obstacle = |density, variation| BiomeDefinition {
-            obstacles: vec![BiomeObstacleDefinition {
+        let with_prop = |density, variation| BiomeDefinition {
+            props: vec![BiomePropDefinition {
                 kind: "rock".to_owned(),
                 density,
                 variation,
@@ -592,16 +679,16 @@ mod tests {
             InvalidBiomeTable::RepeatedName("any".to_owned())
         );
         let problem = |biomes, kinds| match reject(biomes, kinds) {
-            InvalidBiomeTable::InvalidObstacle { problem, .. } => problem,
+            InvalidBiomeTable::InvalidProp { problem, .. } => problem,
             other => panic!("{other:?}"),
         };
         assert_eq!(
-            problem(vec![with_obstacle(0.1, None)], vec![]),
-            ObstacleProblem::UnknownKind
+            problem(vec![with_prop(0.1, None)], vec![]),
+            PropProblem::UnknownKind
         );
         assert_eq!(
-            problem(vec![with_obstacle(1.2, None)], vec![rock()]),
-            ObstacleProblem::DensityOutsideZeroToOne
+            problem(vec![with_prop(1.2, None)], vec![rock()]),
+            PropProblem::DensityOutsideZeroToOne
         );
         let variation = |scale_tiles, strength| {
             Some(Variation {
@@ -610,19 +697,81 @@ mod tests {
             })
         };
         assert_eq!(
-            problem(vec![with_obstacle(0.6, variation(8.0, 0.8))], vec![rock()]),
-            ObstacleProblem::VariationOutsideZeroToOne
+            problem(vec![with_prop(0.6, variation(8.0, 0.8))], vec![rock()]),
+            PropProblem::VariationOutsideZeroToOne
         );
         assert_eq!(
-            problem(vec![with_obstacle(0.1, variation(8.0, 1.5))], vec![rock()]),
-            ObstacleProblem::VariationOutsideZeroToOne
+            problem(vec![with_prop(0.1, variation(8.0, 1.5))], vec![rock()]),
+            PropProblem::VariationOutsideZeroToOne
         );
         assert_eq!(
-            problem(vec![with_obstacle(0.1, variation(0.0, 0.5))], vec![rock()]),
-            ObstacleProblem::VariationScaleNotPositive
+            problem(vec![with_prop(0.1, variation(0.0, 0.5))], vec![rock()]),
+            PropProblem::VariationScaleNotPositive
         );
-        assert!(
-            BiomeTable::new(vec![with_obstacle(0.5, variation(8.0, 1.0))], vec![rock()]).is_ok()
+        assert!(BiomeTable::new(vec![with_prop(0.5, variation(8.0, 1.0))], vec![rock()]).is_ok());
+    }
+
+    /// Catches out-of-range movement penalties or vision obstructions on
+    /// biomes or prop kinds silently slipping into a validated table.
+    #[test]
+    fn rejects_invalid_movement_and_vision_properties() {
+        let any = || biome("any", FieldRanges::default());
+        let rock = || PropKindDefinition {
+            name: "rock".to_owned(),
+            footprint: Vec::new(),
+            movement: MovementDefinition::Impassable,
+            vision_obstruction: 0.0,
+            sprite: SpriteId::new("rock").expect("a valid name"),
+            layer: SpriteLayer::Standing,
+        };
+        let reject = |biomes, kinds| BiomeTable::new(biomes, kinds).expect_err("invalid");
+        assert_eq!(
+            reject(
+                vec![BiomeDefinition {
+                    movement: MovementDefinition::Passable(-0.2),
+                    ..any()
+                }],
+                vec![]
+            ),
+            InvalidBiomeTable::InvalidBiomeMovement {
+                biome: "any".to_owned()
+            }
+        );
+        assert_eq!(
+            reject(
+                vec![BiomeDefinition {
+                    vision_obstruction: 1.5,
+                    ..any()
+                }],
+                vec![]
+            ),
+            InvalidBiomeTable::InvalidBiomeVision {
+                biome: "any".to_owned()
+            }
+        );
+        assert_eq!(
+            reject(
+                vec![any()],
+                vec![PropKindDefinition {
+                    movement: MovementDefinition::Passable(3.0),
+                    ..rock()
+                }]
+            ),
+            InvalidBiomeTable::InvalidPropMovement {
+                kind: "rock".to_owned()
+            }
+        );
+        assert_eq!(
+            reject(
+                vec![any()],
+                vec![PropKindDefinition {
+                    vision_obstruction: -0.1,
+                    ..rock()
+                }]
+            ),
+            InvalidBiomeTable::InvalidPropVision {
+                kind: "rock".to_owned()
+            }
         );
     }
 }

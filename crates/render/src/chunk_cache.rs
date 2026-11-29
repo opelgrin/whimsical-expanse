@@ -137,7 +137,7 @@ impl<V> ChunkCache<V> {
 #[cfg(test)]
 mod tests {
     use expanse_core::grid::TilePos;
-    use expanse_terrain::{BiomeIndex, CHUNK_SIZE, Fields, Tile};
+    use expanse_terrain::{BiomeIndex, CHUNK_SIZE, Fields, Movement, Tile, VisionObstruction};
 
     use super::*;
 
@@ -150,7 +150,12 @@ mod tests {
             vegetation: 0,
         };
         Terrain::new(width_chunks, height_chunks, |_| {
-            Tile::new(fields, BiomeIndex(0), false)
+            Tile::new(
+                fields,
+                BiomeIndex(0),
+                Movement::CLEAR,
+                VisionObstruction::NONE,
+            )
         })
         .expect("valid terrain")
     }
@@ -174,7 +179,12 @@ mod tests {
 
         // Modify one tile inside chunk (0, 1) — on the west side of the seam.
         let edited = TilePos::new(2, CHUNK_SIZE + 2);
-        assert!(terrain.set_biome(edited, BiomeIndex(1), false));
+        assert!(terrain.set_biome(
+            edited,
+            BiomeIndex(1),
+            Movement::CLEAR,
+            VisionObstruction::NONE,
+        ));
 
         // Frame 2: only chunk (0, 1) and its 8 neighbours (columns 3, 0, 1
         // across rows 0, 1, 2) must rebuild; column 2 must remain a cache hit.

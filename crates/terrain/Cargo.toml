@@ -1,6 +1,6 @@
 [package]
 name = "expanse-terrain"
-description = "The terrain: tiles in chunks, with their fields, biome and obstacles."
+description = "The terrain: tiles in chunks, with their fields, biome and props."
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true

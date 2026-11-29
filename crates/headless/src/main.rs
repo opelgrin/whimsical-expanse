@@ -12,7 +12,8 @@ use expanse_core::asset::{GroundId, SpriteId};
 use expanse_core::grid::TileOffset;
 use expanse_sim::{World, WorldConfig};
 use expanse_terrain::{
-    BiomeDefinition, BiomeObstacleDefinition, BiomeTable, FieldRanges, ObstacleKindDefinition,
+    BiomeDefinition, BiomePropDefinition, BiomeTable, FieldRanges, MovementDefinition,
+    PropKindDefinition, SpriteLayer,
 };
 use expanse_worldgen::{
     FieldParams, NoiseParams, SurfaceParams, TemperatureParams, generate_surface,
@@ -83,28 +84,36 @@ const fn surface_params() -> SurfaceParams {
     }
 }
 
-/// Water, and land in a wooded and an open variant, with obstacles of one
-/// tile and of several.
+/// Water, and land in a wooded and an open variant, with props of one tile and
+/// of several.
 fn biome_table() -> BiomeTable {
-    let biome = |name: &str, ranges, impassable, obstacles: &[(&str, f64)]| BiomeDefinition {
-        name: name.to_owned(),
-        ranges,
-        map_colour: [0, 0, 0],
-        ground: GroundId::new(name).expect("a valid name"),
-        impassable,
-        obstacles: obstacles
-            .iter()
-            .map(|&(kind, density)| BiomeObstacleDefinition {
-                kind: kind.to_owned(),
-                density,
-                variation: None,
-            })
-            .collect(),
-    };
-    let kind = |name: &str, footprint: Vec<TileOffset>| ObstacleKindDefinition {
+    let biome =
+        |name: &str, ranges, movement: MovementDefinition, props: &[(&str, f64)]| BiomeDefinition {
+            name: name.to_owned(),
+            ranges,
+            map_colour: [0, 0, 0],
+            ground: GroundId::new(name).expect("a valid name"),
+            movement,
+            vision_obstruction: 0.0,
+            props: props
+                .iter()
+                .map(|&(kind, density)| BiomePropDefinition {
+                    kind: kind.to_owned(),
+                    density,
+                    variation: None,
+                })
+                .collect(),
+        };
+    let kind = |name: &str,
+                footprint: Vec<TileOffset>,
+                movement: MovementDefinition,
+                vision_obstruction: f64| PropKindDefinition {
         name: name.to_owned(),
         footprint,
+        movement,
+        vision_obstruction,
         sprite: SpriteId::new(name).expect("a valid name"),
+        layer: SpriteLayer::Standing,
     };
     BiomeTable::new(
         vec![
@@ -114,7 +123,7 @@ fn biome_table() -> BiomeTable {
                     elevation: Some(-1.0..0.0),
                     ..FieldRanges::default()
                 },
-                true,
+                MovementDefinition::Impassable,
                 &[],
             ),
             biome(
@@ -123,20 +132,25 @@ fn biome_table() -> BiomeTable {
                     vegetation: Some(0.5..1.0),
                     ..FieldRanges::default()
                 },
-                false,
+                MovementDefinition::CLEAR,
                 &[("tree", 0.2), ("log", 0.02)],
             ),
             biome(
                 "open",
                 FieldRanges::default(),
-                false,
+                MovementDefinition::CLEAR,
                 &[("rock", 0.02), ("log", 0.01)],
             ),
         ],
         vec![
-            kind("tree", Vec::new()),
-            kind("rock", Vec::new()),
-            kind("log", vec![TileOffset::new(1, 0), TileOffset::new(2, 0)]),
+            kind("tree", Vec::new(), MovementDefinition::Impassable, 1.0),
+            kind("rock", Vec::new(), MovementDefinition::Impassable, 0.0),
+            kind(
+                "log",
+                vec![TileOffset::new(1, 0), TileOffset::new(2, 0)],
+                MovementDefinition::Passable(0.75),
+                0.15,
+            ),
         ],
     )
     .expect("the headless biome table is valid")

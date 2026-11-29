@@ -40,7 +40,7 @@ content, not in advance.
 crates/
   core/      IDs, coordinates (wrapping east–west), RNG streams, time
   assets/    cooked asset container, blob scheme, container file format
-  terrain/   tiles in chunks, fields, biomes, obstacles, navigation
+  terrain/   tiles in chunks, fields, biomes, props, navigation
   worldgen/  generation: a space's terrain from the seed and its parameters
   sim/       world state, mechanics, perception, knowledge, events, snapshots
   ai/        drives, selection, methods, activities
@@ -209,14 +209,15 @@ actors and objects (see [items](../docs/SIMULATION.md#representation)).
   the seed and the space's stable identity, never from when it was generated.
 - **Each space says whether the sky reaches it:** daylight, the seasonal look
   and weather. The calendar is the same in every space.
-- Spaces have obstacles. Obstacles and terrain block vision cones.
+- Spaces have props. Props and terrain slow or block movement and obstruct
+  vision cones.
 - Navigation has three levels: the graph of spaces and passages; within each
   space, a coarse graph of chunk regions and the openings between them; and
   exact local paths. Each space caches the distances between its passages and
   refreshes them when its terrain changes. A route to another space costs the
   distance to a passage, plus the cached distances, plus the distance from the
   last passage. The same sum is the AI's cheap estimate of a cost. The region
-  graph comes from Etendu, but it must be redesigned for obstacles inside chunks
+  graph comes from Etendu, but it must be redesigned for props inside chunks
   and for the wrap seam.
 
 ## Level of detail

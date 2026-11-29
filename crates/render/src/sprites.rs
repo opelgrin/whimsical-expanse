@@ -1,16 +1,19 @@
-//! Gathers, culls, sorts, and batches obstacle and entity sprites for a frame.
+//! Gathers, culls, sorts, and batches prop and entity sprites for a frame.
 //!
-//! Obstacles are drawn once, at their anchor tile, sorted with entities by
-//! anchor `y`, then `x`, then a stable key. Culling expands the visible tile
-//! range by the container's largest overhang so sprites anchored outside the
-//! view whose image reaches into it are still drawn.
+//! Props are drawn once, at their anchor tile. Ground-layer props are drawn
+//! first so actors approaching from any direction render on top of them;
+//! standing props and entities sort by anchor row (`y`), sprite height (so
+//! shorter props draw beneath taller overhanging canopies on either side of
+//! the same row), column (`x`), and a stable key. Culling expands the visible
+//! tile range by the container's largest overhang so sprites anchored outside
+//! the view whose image reaches into it are still drawn.
 
 use std::iter;
 
 use bytemuck::{Pod, Zeroable};
 use expanse_assets::{Overhang, SpriteIndex, TILE_SIZE};
 use expanse_core::grid::TilePos;
-use expanse_terrain::{ObstacleCell, ObstacleIndex};
+use expanse_terrain::{PropCell, PropIndex, SpriteLayer};
 
 use crate::assets::Assets;
 use crate::camera::{Camera, Viewport, VisibleTileRange};
@@ -38,17 +41,19 @@ pub(crate) struct SpriteBatch {
     pub count: u32,
 }
 
-/// Stable tie-breaker when two sprites share the exact same anchor `(x, y)`.
-/// Obstacles precede entities, and entities order by their ID.
+/// Stable tie-breaker when two sprites share the exact same layer and anchor
+/// `(x, y)`. Props precede entities, and entities order by their ID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum SpriteKey {
-    Obstacle(ObstacleIndex),
+    Prop(PropIndex),
     Entity(u32),
 }
 
 #[derive(Debug, Clone, Copy)]
 struct SortableSprite {
+    layer: SpriteLayer,
     y: f32,
+    height_px: u32,
     x: f32,
     key: SpriteKey,
     sprite: SpriteIndex,
@@ -65,7 +70,7 @@ pub(crate) struct SpriteScene {
 impl SpriteScene {
     /// Rebuilds the visible sprites for the current frame, reusing allocations.
     ///
-    /// When `include_obstacles` is `true`, obstacle sprites anchored in the
+    /// When `include_props` is `true`, prop sprites anchored in the
     /// overhang-expanded view are gathered alongside entities; otherwise only
     /// entities are emitted (for flat biome/field debug views).
     pub(crate) fn build(
@@ -74,7 +79,7 @@ impl SpriteScene {
         viewport: Viewport,
         interpolation: &Interpolation<'_>,
         assets: &Assets,
-        include_obstacles: bool,
+        include_props: bool,
     ) {
         self.entries.clear();
         self.instances.clear();
@@ -92,28 +97,8 @@ impl SpriteScene {
             terrain.grid().height(),
         );
 
-        if include_obstacles {
-            for y in range.min_y..=range.max_y {
-                for x in range.min_x..=range.max_x {
-                    let Some(tile) = terrain.tile(TilePos::new(x, y)) else {
-                        continue;
-                    };
-                    let ObstacleCell::Anchor(kind) = tile.obstacle() else {
-                        continue;
-                    };
-                    #[expect(
-                        clippy::cast_precision_loss,
-                        reason = "visible tile coordinates fit within f32"
-                    )]
-                    let (ax, ay) = (x as f32, y as f32);
-                    self.entries.push(SortableSprite {
-                        y: ay,
-                        x: ax,
-                        key: SpriteKey::Obstacle(kind),
-                        sprite: assets.obstacle_sprite(kind),
-                    });
-                }
-            }
+        if include_props {
+            self.gather_props(terrain, range, assets, container);
         }
 
         #[expect(
@@ -126,13 +111,16 @@ impl SpriteScene {
             (range.max_y + 1) as f32,
         );
         let wanderer = assets.wanderer_sprite();
+        let wanderer_height = container.sprite(wanderer).size()[1];
         for (id, position) in interpolation.entity_positions() {
             if position.y + 1.0 <= min_y || position.y >= end_y {
                 continue;
             }
             for x in repeats(position.x, width, range) {
                 self.entries.push(SortableSprite {
+                    layer: SpriteLayer::Standing,
                     y: position.y,
+                    height_px: wanderer_height,
                     x,
                     key: SpriteKey::Entity(id.0),
                     sprite: wanderer,
@@ -141,11 +129,52 @@ impl SpriteScene {
         }
 
         self.entries.sort_unstable_by(|a, b| {
-            a.y.total_cmp(&b.y)
+            a.layer
+                .cmp(&b.layer)
+                .then_with(|| a.y.total_cmp(&b.y))
+                .then_with(|| a.height_px.cmp(&b.height_px))
                 .then_with(|| a.x.total_cmp(&b.x))
                 .then_with(|| a.key.cmp(&b.key))
         });
 
+        self.emit_batches(container);
+    }
+
+    fn gather_props(
+        &mut self,
+        terrain: &expanse_terrain::Terrain,
+        range: VisibleTileRange,
+        assets: &Assets,
+        container: &expanse_assets::Container,
+    ) {
+        for y in range.min_y..=range.max_y {
+            for x in range.min_x..=range.max_x {
+                let Some(tile) = terrain.tile(TilePos::new(x, y)) else {
+                    continue;
+                };
+                let PropCell::Anchor(kind) = tile.prop() else {
+                    continue;
+                };
+                let resolved = assets.prop_sprite(kind);
+                let height_px = container.sprite(resolved.sprite).size()[1];
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "visible tile coordinates fit within f32"
+                )]
+                let (ax, ay) = (x as f32, y as f32);
+                self.entries.push(SortableSprite {
+                    layer: resolved.layer,
+                    y: ay,
+                    height_px,
+                    x: ax,
+                    key: SpriteKey::Prop(kind),
+                    sprite: resolved.sprite,
+                });
+            }
+        }
+    }
+
+    fn emit_batches(&mut self, container: &expanse_assets::Container) {
         #[expect(clippy::cast_precision_loss, reason = "TILE_SIZE is 16, exact in f32")]
         let tile = TILE_SIZE as f32;
         for entry in &self.entries {
@@ -235,8 +264,8 @@ mod tests {
     use expanse_core::time::Tick;
     use expanse_sim::{EntityId, EntityView, Motion, Snapshot};
     use expanse_terrain::{
-        BiomeDefinition, BiomeIndex, BiomeTable, FieldRanges, Fields, Footprint,
-        ObstacleKindDefinition, Terrain, Tile,
+        BiomeDefinition, BiomeIndex, BiomeTable, FieldRanges, Fields, Footprint, Movement,
+        MovementDefinition, PropKindDefinition, Terrain, Tile, VisionObstruction,
     };
 
     use crate::assets::AssetContent;
@@ -244,12 +273,27 @@ mod tests {
 
     use super::*;
 
-    /// Where the `tall` obstacle sprite sits on its atlas page. It is 4×5 tiles,
-    /// anchored 1 tile right of and 3 tiles below its top-left corner, so it
-    /// overhangs its anchor tile by 1 tile left, 2 right, 3 up and 1 down.
+    /// Where the `tall` standing prop sprite sits on its atlas page. It is 4×5
+    /// tiles, anchored 1 tile right of and 3 tiles below its top-left corner,
+    /// so it overhangs its anchor tile by 1 tile left, 2 right, 3 up and 1
+    /// down.
     const TALL: Region = Region {
         atlas: 0,
         x: 10,
+        y: 20,
+    };
+
+    /// Where the 1×1 `flat` ground-layer prop sprite sits.
+    const FLAT: Region = Region {
+        atlas: 0,
+        x: 200,
+        y: 20,
+    };
+
+    /// Where the 1×1 `short` standing prop sprite sits (e.g. a shrub).
+    const SHORT: Region = Region {
+        atlas: 0,
+        x: 240,
         y: 20,
     };
 
@@ -265,9 +309,10 @@ mod tests {
         SpriteId::new(name).expect("valid sprite name")
     }
 
-    /// Builds a biome table with one obstacle kind, drawn with the `tall`
-    /// sprite and covering `footprint` beside its anchor, and resolved assets
-    /// whose `walker` entity sprite is on atlas page `walker_atlas`.
+    /// Builds a biome table with three prop kinds: `tall` (index 0, standing,
+    /// covering `footprint` beside its anchor), `flat` (index 1, ground layer,
+    /// single tile), and `short` (index 2, standing, single tile), and resolved
+    /// assets whose `walker` entity sprite is on atlas page `walker_atlas`.
     fn build_assets(footprint: &[(i32, i32)], walker_atlas: u16) -> (BiomeTable, Assets) {
         let ground_region = Region {
             atlas: 0,
@@ -289,6 +334,18 @@ mod tests {
             vec![
                 SpriteEntry::new(sprite_id("tall"), [64, 80], [16, 48], vec![vec![TALL]]),
                 SpriteEntry::new(
+                    sprite_id("flat"),
+                    [TILE_SIZE, TILE_SIZE],
+                    [0, 0],
+                    vec![vec![FLAT]],
+                ),
+                SpriteEntry::new(
+                    sprite_id("short"),
+                    [TILE_SIZE, TILE_SIZE],
+                    [0, 0],
+                    vec![vec![SHORT]],
+                ),
+                SpriteEntry::new(
                     sprite_id("walker"),
                     [TILE_SIZE, TILE_SIZE],
                     [0, 0],
@@ -302,17 +359,39 @@ mod tests {
                 ranges: FieldRanges::default(),
                 map_colour: [0, 0, 0],
                 ground: ground_id("grass"),
-                impassable: false,
-                obstacles: Vec::new(),
+                movement: MovementDefinition::CLEAR,
+                vision_obstruction: 0.0,
+                props: Vec::new(),
             }],
-            vec![ObstacleKindDefinition {
-                name: "tall".to_owned(),
-                footprint: footprint
-                    .iter()
-                    .map(|&(dx, dy)| TileOffset::new(dx, dy))
-                    .collect(),
-                sprite: sprite_id("tall"),
-            }],
+            vec![
+                PropKindDefinition {
+                    name: "tall".to_owned(),
+                    footprint: footprint
+                        .iter()
+                        .map(|&(dx, dy)| TileOffset::new(dx, dy))
+                        .collect(),
+                    movement: MovementDefinition::Impassable,
+                    vision_obstruction: 1.0,
+                    sprite: sprite_id("tall"),
+                    layer: SpriteLayer::Standing,
+                },
+                PropKindDefinition {
+                    name: "flat".to_owned(),
+                    footprint: Vec::new(),
+                    movement: MovementDefinition::CLEAR,
+                    vision_obstruction: 0.0,
+                    sprite: sprite_id("flat"),
+                    layer: SpriteLayer::Ground,
+                },
+                PropKindDefinition {
+                    name: "short".to_owned(),
+                    footprint: Vec::new(),
+                    movement: MovementDefinition::Passable(0.5),
+                    vision_obstruction: 0.4,
+                    sprite: sprite_id("short"),
+                    layer: SpriteLayer::Standing,
+                },
+            ],
         )
         .expect("valid table");
         let content = AssetContent {
@@ -323,7 +402,7 @@ mod tests {
         (table, assets)
     }
 
-    /// A world one chunk (32×32 tiles) in size, without obstacles.
+    /// A world one chunk (32×32 tiles) in size, without props.
     fn empty_terrain() -> Terrain {
         let fields = Fields {
             elevation: 0,
@@ -332,17 +411,27 @@ mod tests {
             moisture: 0,
             vegetation: 0,
         };
-        Terrain::new(1, 1, |_| Tile::new(fields, BiomeIndex(0), false)).expect("valid terrain")
+        Terrain::new(1, 1, |_| {
+            Tile::new(
+                fields,
+                BiomeIndex(0),
+                Movement::CLEAR,
+                VisionObstruction::NONE,
+            )
+        })
+        .expect("valid terrain")
     }
 
-    /// Places a single-tile obstacle of the only kind at each of `anchors`.
+    /// Places a single-tile `tall` prop at each of `anchors`.
     fn place(terrain: &mut Terrain, anchors: &[(i32, i32)]) {
         for &(x, y) in anchors {
             terrain
-                .place_obstacle(
+                .place_prop(
                     TilePos::new(x, y),
-                    ObstacleIndex(0),
+                    PropIndex(0),
                     &Footprint::single_tile(),
+                    Movement::IMPASSABLE,
+                    VisionObstruction::OPAQUE,
                 )
                 .expect("free tile");
         }
@@ -393,7 +482,7 @@ mod tests {
     }
 
     /// The sprites drawn for `snapshot` through a camera centred on `(x, y)`
-    /// with a `size`×`size` pixel viewport, obstacles included.
+    /// with a `size`×`size` pixel viewport, props included.
     fn draw(assets: &Assets, snapshot: &Snapshot, (x, y): (f32, f32), size: f32) -> SpriteScene {
         let mut scene = SpriteScene::default();
         scene.build(
@@ -410,6 +499,8 @@ mod tests {
     #[derive(Debug, PartialEq)]
     enum Drawn {
         Tall([f32; 2]),
+        Flat([f32; 2]),
+        Short([f32; 2]),
         Walker([f32; 2]),
     }
 
@@ -421,6 +512,8 @@ mod tests {
     )]
     fn drawn(scene: &SpriteScene) -> Vec<Drawn> {
         let tall = [TALL.x as f32, TALL.y as f32];
+        let flat = [FLAT.x as f32, FLAT.y as f32];
+        let short = [SHORT.x as f32, SHORT.y as f32];
         scene
             .instances
             .iter()
@@ -428,6 +521,10 @@ mod tests {
                 let [x, y] = instance.origin;
                 if instance.texel_origin == tall {
                     Drawn::Tall([x + 1.0, y + 3.0])
+                } else if instance.texel_origin == flat {
+                    Drawn::Flat([x, y])
+                } else if instance.texel_origin == short {
+                    Drawn::Short([x, y])
                 } else {
                     Drawn::Walker([x, y])
                 }
@@ -457,55 +554,84 @@ mod tests {
         assert_eq!(
             drawn(&scene),
             [
-                Drawn::Tall([3.0, 11.0]),
                 Drawn::Walker([3.0, 11.0]),
-                Drawn::Tall([-2.0, 15.0]),
+                Drawn::Tall([3.0, 11.0]),
                 Drawn::Walker([-2.0, 15.0]),
-                Drawn::Tall([6.0, 15.0]),
                 Drawn::Walker([6.0, 15.0]),
-                Drawn::Tall([3.0, 20.0]),
+                Drawn::Tall([-2.0, 15.0]),
+                Drawn::Tall([6.0, 15.0]),
                 Drawn::Walker([3.0, 20.0]),
+                Drawn::Tall([3.0, 20.0]),
             ]
         );
     }
 
     /// Catches sorting by the top of the image instead of the anchor, sorting
-    /// by `x` before `y`, or drawing an entity before the obstacle anchored on
-    /// its own tile.
+    /// by `x` before `y` or before height (which would draw a shrub east of a
+    /// tree trunk on top of the canopy), drawing an entity before a same-height
+    /// prop on its tile, or sorting a ground-layer prop after an entity north
+    /// of it.
     #[test]
-    fn sprites_are_drawn_by_anchor_row_then_column_obstacles_first() {
+    fn ground_props_draw_before_standing_sprites_sorted_by_row_and_height() {
         let (_, assets) = build_assets(&[], 0);
         let mut terrain = empty_terrain();
         place(&mut terrain, &[(10, 10)]);
-        // The `tall` image reaches three rows north of its anchor. A walker one
-        // row north stands behind the obstacle, so it is drawn first.
-        let walkers = [(10, 11), (11, 10), (10, 10), (10, 9), (9, 10)];
+        // A ground-layer prop south of every walker still draws first.
+        terrain
+            .place_prop(
+                TilePos::new(10, 12),
+                PropIndex(1),
+                &Footprint::single_tile(),
+                Movement::CLEAR,
+                VisionObstruction::NONE,
+            )
+            .expect("free tile");
+        // A short standing prop immediately east of the tall prop on the same
+        // row must still draw before the tall canopy, and before a same-height
+        // walker sharing its tile.
+        terrain
+            .place_prop(
+                TilePos::new(11, 10),
+                PropIndex(2),
+                &Footprint::single_tile(),
+                Movement::from_penalty_percent(50).expect("valid"),
+                VisionObstruction::from_percent(40).expect("valid"),
+            )
+            .expect("free tile");
+        let walkers = [(10, 11), (11, 10), (10, 9), (9, 10)];
 
         let scene = draw(&assets, &snapshot(&terrain, &walkers), (10.0, 10.0), 120.0);
 
         assert_eq!(
             drawn(&scene),
             [
+                Drawn::Flat([10.0, 12.0]),
                 Drawn::Walker([10.0, 9.0]),
                 Drawn::Walker([9.0, 10.0]),
-                Drawn::Tall([10.0, 10.0]),
-                Drawn::Walker([10.0, 10.0]),
+                Drawn::Short([11.0, 10.0]),
                 Drawn::Walker([11.0, 10.0]),
+                Drawn::Tall([10.0, 10.0]),
                 Drawn::Walker([10.0, 11.0]),
             ]
         );
     }
 
-    /// Catches a multi-tile obstacle drawn once per footprint tile instead of
-    /// once at its anchor, a wrong size or atlas region, and a reused scene
-    /// that keeps sprites from its previous build.
+    /// Catches a multi-tile prop drawn once per footprint tile instead of once
+    /// at its anchor, a wrong size or atlas region, and a reused scene that
+    /// keeps sprites from its previous build.
     #[test]
-    fn a_multi_tile_obstacle_is_drawn_once_at_its_anchor() {
+    fn a_multi_tile_prop_is_drawn_once_at_its_anchor() {
         let (table, assets) = build_assets(&[(0, -1), (1, -1), (1, 0)], 0);
         let mut terrain = empty_terrain();
-        let footprint = table.obstacle_kind(ObstacleIndex(0)).footprint();
+        let kind = table.prop_kind(PropIndex(0));
         terrain
-            .place_obstacle(TilePos::new(10, 10), ObstacleIndex(0), footprint)
+            .place_prop(
+                TilePos::new(10, 10),
+                PropIndex(0),
+                kind.footprint(),
+                kind.movement(),
+                kind.vision_obstruction(),
+            )
             .expect("free tiles");
         let snapshot = snapshot(&terrain, &[]);
 
@@ -521,7 +647,7 @@ mod tests {
             }]
         );
 
-        // Debug views leave obstacles out.
+        // Debug views leave props out.
         scene.build(
             &camera(&terrain, 10.0, 10.0),
             Viewport::new(100.0, 100.0),
@@ -539,8 +665,8 @@ mod tests {
     fn batches_preserve_sorted_order_across_atlas_pages() {
         let (_, assets) = build_assets(&[], 1);
         let mut terrain = empty_terrain();
-        // In draw order: two obstacles on page 0, a walker on page 1, then one
-        // more obstacle on page 0.
+        // In draw order: two props on page 0, a walker on page 1, then one
+        // more prop on page 0.
         place(&mut terrain, &[(10, 8), (10, 9), (10, 11)]);
 
         let scene = draw(

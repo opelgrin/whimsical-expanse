@@ -55,7 +55,7 @@ hash every time, on every platform.
 Refined in [specs/M1.md](specs/M1.md).
 
 - Generation: elevation, temperature and moisture, with latitude for climate,
-  giving biomes. Obstacles.
+  giving biomes. Props.
 - Chunks, east–west wrapping.
 - Batched tile renderer with placeholder art.
 - Calendar with days and seasons.
@@ -73,7 +73,7 @@ seasons change, with placeholder art or, locally, the real pack.
 - Entities and typed stores, with removal and stale references handled.
 - Spaces and passages in positions, the spatial index and navigation, though
   the surface is the only space for now.
-- Two-level navigation with obstacles and the wrap.
+- Two-level navigation with props and the wrap.
 - Eight-direction movement, diagonals included.
 - Vision cones with occlusion, and bounded memory of facts.
 - The player character as an actor, with "go there" orders.

@@ -1,10 +1,10 @@
 //! The inspector panel: what the terrain holds at the tile under the cursor,
 //! from the [tile inspector](crate::inspector).
 
-use expanse_terrain::{BiomeTable, Field};
+use expanse_terrain::{BiomeTable, Field, Movement, VisionObstruction};
 
 use super::view::field_name;
-use crate::inspector::{ObstacleReport, TileReport};
+use crate::inspector::{PropReport, TileReport};
 
 pub(super) fn show(ui: &mut egui::Ui, inspected: Option<&TileReport>, table: &BiomeTable) {
     let Some(report) = inspected else {
@@ -29,20 +29,36 @@ pub(super) fn show(ui: &mut egui::Ui, inspected: Option<&TileReport>, table: &Bi
                 let value = field.to_unit(report.fields.get(field));
                 row(field_name(field), format_field(field, value));
             }
-            let obstacle = match report.obstacle {
-                ObstacleReport::None => "none".to_owned(),
-                ObstacleReport::Anchor(kind) => {
-                    format!("{} (anchor)", table.obstacle_kind(kind).name())
-                }
-                ObstacleReport::Part { kind, anchor } => format!(
+            row("Movement", format_movement(report.movement));
+            row("Vision", format_vision(report.vision_obstruction));
+            let prop = match report.prop {
+                PropReport::None => "none".to_owned(),
+                PropReport::Anchor(kind) => format!("{} (anchor)", table.prop_kind(kind).name()),
+                PropReport::Part { kind, anchor } => format!(
                     "{}, anchored at {}, {}",
-                    kind.map_or("unknown", |kind| table.obstacle_kind(kind).name()),
+                    kind.map_or("unknown", |kind| table.prop_kind(kind).name()),
                     anchor.x,
                     anchor.y
                 ),
             };
-            row("Obstacle", obstacle);
+            row("Prop", prop);
         });
+}
+
+fn format_movement(movement: Movement) -> String {
+    match movement.penalty_percent() {
+        None => "impassable".to_owned(),
+        Some(0) => "clear".to_owned(),
+        Some(percent) => format!("+{percent}% penalty"),
+    }
+}
+
+fn format_vision(vision: VisionObstruction) -> String {
+    if vision.is_opaque() {
+        "100% (opaque)".to_owned()
+    } else {
+        format!("{}%", vision.percent())
+    }
 }
 
 /// A field's value in its unit, as the biome table writes its ranges.

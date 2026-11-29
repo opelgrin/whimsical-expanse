@@ -55,7 +55,7 @@ distinct—especially beyond Tier 1—depends heavily on the biome itself (dunes
 oases for a desert, bogs and reeds for a swamp, lichen and ice ridges for
 tundra).
 
-### Tier 1 — Playable ground and core obstacles
+### Tier 1 — Playable ground and core props
 
 What the renderer needs first to display a biome convincingly beside others:
 
@@ -71,7 +71,7 @@ What the renderer needs first to display a biome convincingly beside others:
   non-inverted plus inverted rows) matching the pack's grass-over-water sheets.
   Recolouring the land top of an existing shore sheet preserves pixel-exact
   water ripples and banks.
-- **Core obstacles and scatter:** match the tile footprints and anchors in
+- **Core props and scatter:** match the tile footprints and anchors in
   [`default_recipes.rs`](../tools/cook/src/default_recipes.rs) (for example
   `1×1` rocks and shrubs, `1×2` tall flora anchored at `[0, 1]`, `2×2` boulders,
   `3×3` trees anchored at `[1, 2]` with sapling and stump), plus non-blocking
