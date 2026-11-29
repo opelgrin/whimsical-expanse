@@ -35,12 +35,12 @@ hidden until toggled. Not the game's UI.
 each tile's biome in flat colour, or one of its fields on a colour ramp. Chosen
 in the debug overlay.
 
-**Obstacle layer**: marks over any terrain view on the tiles that obstacles
-block, the anchor differently from the rest of its footprint. Shown from the
-debug overlay.
+**Prop layer**: marks over any terrain view on the tiles that props occupy,
+shaded by passability (impassable, slowing, clear), with the anchor marked
+differently from the rest of its footprint. Shown from the debug overlay.
 
 **Tile inspector**: the debug overlay's reading of the tile under the cursor:
-its position, chunk, fields, biome and obstacle.
+its position, chunk, fields, biome, movement, vision obstruction and prop.
 
 **Regeneration**: starting a new world from the debug overlay, with another
 seed or other generation parameters. A development action, not a player
@@ -55,8 +55,12 @@ sprites.
 **Ground**: a kind of land as it is drawn, in blob tiles: what a biome's land
 looks like. Several biomes may share one. Not the terrain.
 
-**Sprite**: one image drawn at an anchor tile, such as an obstacle's or an
-entity's. Its image may reach beyond that tile.
+**Sprite**: one image drawn at an anchor tile, such as a prop's or an entity's.
+Its image may reach beyond that tile.
+
+**Sprite layer**: whether a prop's sprite lies flat on the ground (drawn under
+standing sprites so actors walk over it) or stands upright (sorted by anchor
+row with actors).
 
 **Drawing order**: the grounds from the lowest to the highest. Where two
 grounds meet, the edge is drawn on the higher one. Unrelated to the biome
@@ -109,8 +113,8 @@ The surface wraps.
 wrapping space, every column has many positions, one canonical; rows have only
 one.
 
-**Terrain**: every tile of a space and what it holds: its fields, its biome
-and its obstacle.
+**Terrain**: every tile of a space and what it holds: its fields, its biome,
+its effective movement and vision obstruction, and its prop.
 
 **Field**: a value that varies over the terrain and selects biomes: elevation,
 winter and summer temperature, moisture, vegetation.
@@ -121,8 +125,11 @@ table, which content supplies.
 **Biome table**: the biomes in priority order, each with a range for some
 fields. A tile takes the first biome whose ranges contain its fields.
 
-**Impassable**: of a biome, such as water, that blocks movement without an
-obstacle.
+**Movement**: how a biome, prop or tile affects traversal: clear, passable with
+a relative step-time penalty, or **impassable** (blocks movement completely).
+
+**Vision obstruction**: how much a biome, prop or tile reduces vision passing
+through it, from 0 (transparent) to 1 (opaque).
 
 **Region**: a set of tiles that share something, such as a biome, joined by
 their edges, across the seam too.
@@ -138,20 +145,21 @@ by half a year.
 
 **Generation**: building a space's terrain from the seed and the space's
 parameters, before the first tick, in **passes**: steps over the whole space
-that each write one layer, such as elevation or obstacles.
+that each write one layer, such as elevation or props.
 
-**Obstacle**: something on the terrain that blocks movement, such as a rock or
-a tree. Part of the terrain, not an entity.
+**Prop**: a static feature on the terrain, such as a rock, tree, shrub or tuft
+of grass. Part of the terrain, not an entity (unlike interactive world objects,
+which have their own entity ID and state).
 
-**Obstacle kind**: the content definition of an obstacle: its name and
-footprint. A biome lists the kinds it places, each with a **density**, the
-chance that a tile anchors one, and an optional **variation**, smooth noise
-that groups them.
+**Prop kind**: the content definition of a prop: its name, footprint, movement,
+vision obstruction, sprite and sprite layer. A biome lists the kinds it places,
+each with a **density**, the chance that a tile anchors one, and an optional
+**variation**, smooth noise that groups them.
 
-**Footprint**: the tiles an obstacle blocks, given as offsets from its anchor.
+**Footprint**: the tiles a prop occupies, given as offsets from its anchor.
 Unrelated to the size of its sprite.
 
-**Anchor**: the tile of a footprint that holds the obstacle itself; the others
+**Anchor**: the tile of a footprint that holds the prop itself; the others
 point to it.
 
 ## Entities
@@ -255,3 +263,5 @@ differ from the truth.
 
 **Truth**: the actual state of the world. The simulation applies it; actors never
 read it.
+
+<!-- size-reviewed: 10525 -->

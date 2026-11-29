@@ -49,8 +49,9 @@ impl Wanderer {
     }
 
     /// Starts a step to a random unblocked neighbouring tile, across the seam
-    /// if needed, beginning when the current motion ends. Waits in place if
-    /// every neighbour is blocked.
+    /// if needed, beginning when the current motion ends. Step duration scales
+    /// with the destination tile's movement penalty. Waits in place if every
+    /// neighbour is blocked.
     fn start_next_step(&mut self, terrain: &Terrain, ticks_per_step: u64) {
         let grid = terrain.grid();
         let here = self.motion.to;
@@ -65,17 +66,22 @@ impl Wanderer {
                 count += 1;
             }
         }
-        let to = if count == 0 {
-            here
+        let (to, duration) = if count == 0 {
+            (here, ticks_per_step)
         } else {
-            options[self.rng.index(count)]
+            let to = options[self.rng.index(count)];
+            let duration = terrain
+                .movement(to)
+                .step_ticks(ticks_per_step)
+                .expect("an unblocked neighbour is passable");
+            (to, duration)
         };
         let start = self.motion.end;
         self.motion = Motion {
             from: here,
             to,
             start,
-            end: start.after(ticks_per_step),
+            end: start.after(duration),
         };
     }
 }
@@ -86,7 +92,9 @@ impl Wanderer {
 
 #[cfg(test)]
 mod tests {
-    use expanse_terrain::{BiomeIndex, Fields, Footprint, ObstacleIndex, Tile};
+    use expanse_terrain::{
+        BiomeIndex, Fields, Footprint, Movement, PropIndex, Tile, VisionObstruction,
+    };
 
     use super::*;
 
@@ -100,7 +108,8 @@ mod tests {
                 vegetation: 0,
             },
             BiomeIndex(0),
-            false,
+            Movement::CLEAR,
+            VisionObstruction::NONE,
         );
         Terrain::new(1, 1, |_| plain).expect("a terrain with tiles")
     }
@@ -114,7 +123,13 @@ mod tests {
                 let tile = TilePos::new(x, y);
                 if !open.contains(&tile) {
                     terrain
-                        .place_obstacle(tile, ObstacleIndex(0), &Footprint::single_tile())
+                        .place_prop(
+                            tile,
+                            PropIndex(0),
+                            &Footprint::single_tile(),
+                            Movement::IMPASSABLE,
+                            VisionObstruction::NONE,
+                        )
                         .expect("a free tile");
                 }
             }
@@ -122,16 +137,38 @@ mod tests {
         terrain
     }
 
-    /// A terrain with scattered single-tile obstacles, `start` left free.
+    /// A terrain with scattered impassable and slowing props, `start` left
+    /// free.
     fn scattered(start: TilePos) -> Terrain {
         let mut terrain = open_terrain();
         let grid = terrain.grid();
+        let slow = Movement::from_penalty_percent(50).expect("valid");
         for y in 0..grid.height() {
             for x in 0..grid.width() {
                 let tile = TilePos::new(x, y);
-                if (x * 7 + y * 3) % 5 == 0 && tile != start {
+                if tile == start {
+                    continue;
+                }
+                let hash = (x * 7 + y * 3) % 5;
+                if hash == 0 {
                     terrain
-                        .place_obstacle(tile, ObstacleIndex(0), &Footprint::single_tile())
+                        .place_prop(
+                            tile,
+                            PropIndex(0),
+                            &Footprint::single_tile(),
+                            Movement::IMPASSABLE,
+                            VisionObstruction::NONE,
+                        )
+                        .expect("a free tile");
+                } else if hash == 1 {
+                    terrain
+                        .place_prop(
+                            tile,
+                            PropIndex(1),
+                            &Footprint::single_tile(),
+                            slow,
+                            VisionObstruction::NONE,
+                        )
                         .expect("a free tile");
                 }
             }
@@ -151,12 +188,13 @@ mod tests {
 
     /// The variable-elapsed-time invariant: catches steps that start at the
     /// update tick instead of when the previous step ended, or that skip or
-    /// repeat steps when updates are infrequent.
+    /// repeat steps when updates are infrequent, including across varying
+    /// step durations from penalized props.
     #[test]
     fn updating_rarely_gives_the_same_result_as_updating_every_tick() {
-        let ticks_per_step = 3;
-        let terrain = open_terrain();
+        let ticks_per_step = 4;
         let start = TilePos::new(2, 1);
+        let terrain = scattered(start);
         for seed in 0..20 {
             let mut every_tick = wanderer(seed, start, &terrain, ticks_per_step);
             let mut rarely = wanderer(seed, start, &terrain, ticks_per_step);
@@ -171,15 +209,16 @@ mod tests {
     }
 
     /// Catches broken movement: jumps of more than one tile, positions that
-    /// are not canonical, steps onto obstacles, gaps or overlaps in time, or
-    /// steps of the wrong duration. The wanderer starts at the seam, so it
-    /// crosses it in both directions.
+    /// are not canonical, steps onto impassable props, gaps or overlaps in
+    /// time, or steps that ignore movement penalties. The wanderer starts at
+    /// the seam, so it crosses it in both directions.
     #[test]
-    fn steps_are_continuous_single_tile_moves_onto_free_tiles() {
+    fn steps_are_continuous_single_tile_moves_scaled_by_movement_penalty() {
         let ticks_per_step = 4;
         let start = TilePos::new(0, 16);
         let terrain = scattered(start);
         let grid = terrain.grid();
+        let mut saw_penalized_step = false;
         for seed in 0..20 {
             let mut wanderer = wanderer(seed, start, &terrain, ticks_per_step);
             let mut previous = wanderer.motion();
@@ -191,7 +230,18 @@ mod tests {
                 }
                 assert_eq!(motion.from, previous.to, "seed {seed}: teleported");
                 assert_eq!(motion.start, previous.end, "seed {seed}: gap in time");
-                assert_eq!(motion.end.count() - motion.start.count(), ticks_per_step);
+                let expected_duration = terrain
+                    .movement(motion.to)
+                    .step_ticks(ticks_per_step)
+                    .expect("passable destination");
+                assert_eq!(
+                    motion.end.count() - motion.start.count(),
+                    expected_duration,
+                    "seed {seed}: wrong duration for {motion:?}"
+                );
+                if expected_duration > ticks_per_step {
+                    saw_penalized_step = true;
+                }
                 assert_eq!(grid.canonical(motion.to), Some(motion.to), "seed {seed}");
                 assert!(!terrain.is_blocked(motion.to), "seed {seed}: {motion:?}");
                 assert_eq!(
@@ -202,6 +252,7 @@ mod tests {
                 previous = motion;
             }
         }
+        assert!(saw_penalized_step, "expected at least one penalized step");
     }
 
     /// Catches neighbours that stop at the seam: the only way out is across it.

@@ -123,7 +123,7 @@ fn lerp(from: WorldPoint, to: WorldPoint, fraction: f32, width: f32) -> WorldPoi
 #[cfg(test)]
 mod tests {
     use expanse_sim::EntityView;
-    use expanse_terrain::{BiomeIndex, Fields, Terrain, Tile};
+    use expanse_terrain::{BiomeIndex, Fields, Movement, Terrain, Tile, VisionObstruction};
 
     use super::*;
 
@@ -138,8 +138,15 @@ mod tests {
             moisture: 0,
             vegetation: 0,
         };
-        Terrain::new(1, 1, |_| Tile::new(fields, BiomeIndex(0), false))
-            .expect("a terrain with tiles")
+        Terrain::new(1, 1, |_| {
+            Tile::new(
+                fields,
+                BiomeIndex(0),
+                Movement::CLEAR,
+                VisionObstruction::NONE,
+            )
+        })
+        .expect("a terrain with tiles")
     }
 
     fn motion(from: (i32, i32), to: (i32, i32), start: u64, end: u64) -> Motion {

@@ -10,7 +10,7 @@ use std::fmt;
 use expanse_assets::{Container, GroundIndex, Region, SEASONS, SpriteIndex};
 use expanse_core::asset::{GroundId, SpriteId};
 use expanse_core::hash::FixedHashMap;
-use expanse_terrain::BiomeTable;
+use expanse_terrain::{BiomeTable, PropIndex, SpriteLayer};
 
 /// The logical asset IDs that presentation needs beyond the biome table.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +43,13 @@ pub struct GroundBlock {
     pub variant_origins: [[u32; 2]; SEASONS],
 }
 
+/// Resolved sprite and draw layer for one prop kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PropSprite {
+    pub sprite: SpriteIndex,
+    pub layer: SpriteLayer,
+}
+
 /// The content's art, resolved against a container.
 #[derive(Debug)]
 pub struct Assets {
@@ -56,8 +63,8 @@ pub struct Assets {
     ground_blocks: Vec<GroundBlock>,
     /// Pair override blocks, keyed by `(higher, lower)`.
     pair_blocks: FixedHashMap<(GroundRank, GroundRank), BlockId>,
-    /// For each obstacle kind, its sprite.
-    obstacle_sprites: Vec<SpriteIndex>,
+    /// For each prop kind, its sprite and vertical draw layer.
+    prop_sprites: Vec<PropSprite>,
     wanderer_sprite: SpriteIndex,
 }
 
@@ -127,12 +134,17 @@ impl Assets {
             }
             index
         };
-        let obstacle_sprites: Vec<SpriteIndex> = (0..table.obstacle_kind_count())
+        let prop_sprites: Vec<PropSprite> = (0..table.prop_kind_count())
             .filter_map(|index| {
-                let kind = table.obstacle_kind(expanse_terrain::ObstacleIndex(
-                    u16::try_from(index).expect("a table has fewer than 2^16 obstacle kinds"),
+                let kind = table.prop_kind(PropIndex(
+                    u16::try_from(index).expect("a table has fewer than 2^16 prop kinds"),
                 ));
-                sprite(format!("obstacle kind `{}`", kind.name()), kind.sprite())
+                sprite(format!("prop kind `{}`", kind.name()), kind.sprite()).map(|sprite| {
+                    PropSprite {
+                        sprite,
+                        layer: kind.layer(),
+                    }
+                })
             })
             .collect();
         let wanderer_sprite = sprite("the wanderer".to_owned(), &content.wanderer_sprite);
@@ -146,7 +158,7 @@ impl Assets {
                     biome_grounds,
                     ground_blocks,
                     pair_blocks,
-                    obstacle_sprites,
+                    prop_sprites,
                     wanderer_sprite,
                 })
             }
@@ -201,10 +213,10 @@ impl Assets {
         self.ground_blocks[usize::from(block.0)]
     }
 
-    /// The sprite of an obstacle kind.
+    /// The resolved sprite and draw layer of a prop kind.
     #[must_use]
-    pub fn obstacle_sprite(&self, kind: expanse_terrain::ObstacleIndex) -> SpriteIndex {
-        self.obstacle_sprites[usize::from(kind.0)]
+    pub fn prop_sprite(&self, kind: PropIndex) -> PropSprite {
+        self.prop_sprites[usize::from(kind.0)]
     }
 
     /// The sprite of the wandering placeholder entity.
@@ -326,7 +338,7 @@ impl Error for MissingAssets {}
 #[cfg(test)]
 mod tests {
     use expanse_assets::{GroundEntry, PADDING, SpriteEntry};
-    use expanse_terrain::{BiomeDefinition, FieldRanges, ObstacleKindDefinition};
+    use expanse_terrain::{BiomeDefinition, FieldRanges, MovementDefinition, PropKindDefinition};
 
     use super::*;
 
@@ -358,21 +370,25 @@ mod tests {
         )
     }
 
-    /// One biome on `ground`, with one obstacle kind drawn as `obstacle`.
-    fn table(ground: &str, obstacle: &str) -> BiomeTable {
+    /// One biome on `ground`, with one prop kind drawn as `prop`.
+    fn table(ground: &str, prop: &str) -> BiomeTable {
         BiomeTable::new(
             vec![BiomeDefinition {
                 name: "plain".to_owned(),
                 ranges: FieldRanges::default(),
                 map_colour: [0, 0, 0],
                 ground: ground_id(ground),
-                impassable: false,
-                obstacles: Vec::new(),
+                movement: MovementDefinition::CLEAR,
+                vision_obstruction: 0.0,
+                props: Vec::new(),
             }],
-            vec![ObstacleKindDefinition {
+            vec![PropKindDefinition {
                 name: "stone".to_owned(),
                 footprint: Vec::new(),
-                sprite: sprite(obstacle),
+                movement: MovementDefinition::Impassable,
+                vision_obstruction: 0.0,
+                sprite: sprite(prop),
+                layer: SpriteLayer::Standing,
             }],
         )
         .expect("a valid table")
@@ -405,7 +421,7 @@ mod tests {
                     ground: ground_id("sand"),
                 },
                 AssetProblem::MissingSprite {
-                    named_by: "obstacle kind `stone`".to_owned(),
+                    named_by: "prop kind `stone`".to_owned(),
                     id: sprite("pebble"),
                 },
             ]

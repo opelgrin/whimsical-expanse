@@ -3,42 +3,86 @@
 use expanse_core::grid::TileOffset;
 
 use crate::field::Fields;
+use crate::prop::{Movement, VisionObstruction};
 
-/// One tile of terrain: its fields, its biome and the obstacle on it, if any.
+/// One tile of terrain: its fields, its biome, its effective movement and
+/// vision obstruction, and the prop on it, if any.
 ///
-/// Obstacles are placed only through
-/// [`Terrain::place_obstacle`](crate::Terrain::place_obstacle), which keeps
-/// footprints whole, so a new tile has none.
+/// Props are placed only through
+/// [`Terrain::place_prop`](crate::Terrain::place_prop), which keeps footprints
+/// whole and combines the prop's movement and vision obstruction with the
+/// tile's biome, so a new tile has no prop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Tile {
     pub fields: Fields,
     pub biome: BiomeIndex,
-    /// Whether the tile's biome blocks movement, as water does, so that code
-    /// reading the terrain never needs the biome table.
-    pub impassable: bool,
-    obstacle: ObstacleCell,
+    /// Effective movement on this tile (biome combined with any prop), so that
+    /// code reading the terrain never needs the biome table.
+    movement: Movement,
+    /// Effective vision obstruction on this tile (biome combined with any
+    /// prop), so that code reading the terrain never needs the biome table.
+    vision_obstruction: VisionObstruction,
+    prop: PropCell,
 }
 
 impl Tile {
-    /// A tile without an obstacle.
+    /// A tile without a prop, with its biome's base movement and vision
+    /// obstruction.
     #[must_use]
-    pub const fn new(fields: Fields, biome: BiomeIndex, impassable: bool) -> Self {
+    pub const fn new(
+        fields: Fields,
+        biome: BiomeIndex,
+        movement: Movement,
+        vision_obstruction: VisionObstruction,
+    ) -> Self {
         Self {
             fields,
             biome,
-            impassable,
-            obstacle: ObstacleCell::Empty,
+            movement,
+            vision_obstruction,
+            prop: PropCell::Empty,
         }
     }
 
-    /// The obstacle on this tile, or the part of one.
+    /// How this tile affects movement, combining its biome and any prop on it.
     #[must_use]
-    pub const fn obstacle(&self) -> ObstacleCell {
-        self.obstacle
+    pub const fn movement(&self) -> Movement {
+        self.movement
     }
 
-    pub(crate) const fn set_obstacle(&mut self, obstacle: ObstacleCell) {
-        self.obstacle = obstacle;
+    /// How much this tile obstructs vision, combining its biome and any prop
+    /// on it.
+    #[must_use]
+    pub const fn vision_obstruction(&self) -> VisionObstruction {
+        self.vision_obstruction
+    }
+
+    /// The prop on this tile, or the part of one.
+    #[must_use]
+    pub const fn prop(&self) -> PropCell {
+        self.prop
+    }
+
+    pub(crate) const fn set_biome(
+        &mut self,
+        biome: BiomeIndex,
+        movement: Movement,
+        vision_obstruction: VisionObstruction,
+    ) {
+        self.biome = biome;
+        self.movement = movement;
+        self.vision_obstruction = vision_obstruction;
+    }
+
+    pub(crate) fn set_prop(
+        &mut self,
+        prop: PropCell,
+        movement: Movement,
+        vision_obstruction: VisionObstruction,
+    ) {
+        self.prop = prop;
+        self.movement = self.movement.combine(movement);
+        self.vision_obstruction = self.vision_obstruction.combine(vision_obstruction);
     }
 }
 
@@ -46,20 +90,19 @@ impl Tile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BiomeIndex(pub u16);
 
-/// A kind of obstacle, as its position in the obstacle list, which content
-/// supplies.
+/// A kind of prop, as its position in the prop list, which content supplies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ObstacleIndex(pub u16);
+pub struct PropIndex(pub u16);
 
-/// What a tile holds of an obstacle.
+/// What a tile holds of a prop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ObstacleCell {
-    /// No obstacle.
+pub enum PropCell {
+    /// No prop.
     Empty,
-    /// The anchor tile of an obstacle, which says which obstacle it is.
-    Anchor(ObstacleIndex),
-    /// Another tile of an obstacle's footprint, with the offset from this tile
-    /// to the anchor.
+    /// The anchor tile of a prop, which says which prop it is.
+    Anchor(PropIndex),
+    /// Another tile of a prop's footprint, with the offset from this tile to
+    /// the anchor.
     Part(PartOffset),
 }
 

@@ -119,7 +119,7 @@ pub fn run(
         pacer,
         display: TerrainDisplay {
             view: TerrainView::Terrain,
-            obstacles: false,
+            props: false,
         },
         generation_error: None,
         title: config.title,
@@ -595,7 +595,9 @@ fn now() -> Instant {
 #[cfg(test)]
 mod tests {
     use expanse_sim::WorldConfig;
-    use expanse_terrain::{BiomeIndex, CHUNK_SIZE, Fields, Terrain, Tile};
+    use expanse_terrain::{
+        BiomeIndex, CHUNK_SIZE, Fields, Movement, Terrain, Tile, VisionObstruction,
+    };
 
     use super::*;
 
@@ -632,8 +634,15 @@ mod tests {
             moisture: 0,
             vegetation: 0,
         };
-        let surface = Terrain::new(2, 1, |_| Tile::new(fields, BiomeIndex(0), false))
-            .expect("a terrain with tiles");
+        let surface = Terrain::new(2, 1, |_| {
+            Tile::new(
+                fields,
+                BiomeIndex(0),
+                Movement::CLEAR,
+                VisionObstruction::NONE,
+            )
+        })
+        .expect("a terrain with tiles");
         let config = WorldConfig {
             seed: 1,
             ticks_per_step: 2,

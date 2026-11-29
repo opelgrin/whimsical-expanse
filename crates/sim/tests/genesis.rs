@@ -7,8 +7,8 @@ use expanse_core::asset::{GroundId, SpriteId};
 use expanse_core::grid::TileOffset;
 use expanse_sim::{World, WorldConfig};
 use expanse_terrain::{
-    BiomeDefinition, BiomeObstacleDefinition, BiomeTable, FieldRanges, ObstacleKindDefinition,
-    Terrain,
+    BiomeDefinition, BiomePropDefinition, BiomeTable, FieldRanges, MovementDefinition,
+    PropKindDefinition, SpriteLayer, Terrain,
 };
 use expanse_worldgen::{
     FieldParams, NoiseParams, SurfaceParams, TemperatureParams, generate_surface,
@@ -45,8 +45,8 @@ fn surface(seed: u64) -> Terrain {
         vegetation: field,
         min_region_tiles: 4,
     };
-    let obstacles = |kind: &str, density| {
-        vec![BiomeObstacleDefinition {
+    let props = |kind: &str, density| {
+        vec![BiomePropDefinition {
             kind: kind.to_owned(),
             density,
             variation: None,
@@ -62,22 +62,27 @@ fn surface(seed: u64) -> Terrain {
                 },
                 map_colour: [0, 0, 255],
                 ground: GroundId::new("water").expect("a valid name"),
-                impassable: true,
-                obstacles: Vec::new(),
+                movement: MovementDefinition::Impassable,
+                vision_obstruction: 0.0,
+                props: Vec::new(),
             },
             BiomeDefinition {
                 name: "land".to_owned(),
                 ranges: FieldRanges::default(),
                 map_colour: [0, 255, 0],
                 ground: GroundId::new("land").expect("a valid name"),
-                impassable: false,
-                obstacles: obstacles("log", 0.1),
+                movement: MovementDefinition::CLEAR,
+                vision_obstruction: 0.0,
+                props: props("log", 0.1),
             },
         ],
-        vec![ObstacleKindDefinition {
+        vec![PropKindDefinition {
             name: "log".to_owned(),
             footprint: vec![TileOffset::new(1, 0)],
+            movement: MovementDefinition::Impassable,
+            vision_obstruction: 0.0,
             sprite: SpriteId::new("log").expect("a valid name"),
+            layer: SpriteLayer::Standing,
         }],
     )
     .expect("a valid table");
@@ -108,8 +113,8 @@ fn the_same_seed_gives_the_same_state() {
     assert_eq!(run(3).state_hash(), run(3).state_hash());
 }
 
-/// Catches a wanderer that starts or steps onto water or an obstacle, or
-/// that moves on other terrain than the world's, by checking it against the
+/// Catches a wanderer that starts or steps onto water or an impassable prop,
+/// or that moves on other terrain than the world's, by checking it against the
 /// terrain that presentation is given.
 #[test]
 fn the_wanderer_never_stands_on_a_blocked_tile() {

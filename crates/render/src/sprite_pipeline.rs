@@ -93,7 +93,7 @@ impl SpritePipeline {
         viewport: Viewport,
         interpolation: &Interpolation<'_>,
         assets: &Assets,
-        include_obstacles: bool,
+        include_props: bool,
     ) {
         if self.atlas_bind_groups.is_empty() {
             self.scene.instances.clear();
@@ -101,7 +101,7 @@ impl SpritePipeline {
             return;
         }
         self.scene
-            .build(camera, viewport, interpolation, assets, include_obstacles);
+            .build(camera, viewport, interpolation, assets, include_props);
         if !self.scene.instances.is_empty() {
             self.ensure_capacity(device, self.scene.instances.len());
             queue.write_buffer(

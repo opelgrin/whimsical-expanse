@@ -62,7 +62,7 @@ in whatever pool they are called from; only the binaries size the global pool.
   it depends on order, or its work is too small to gain from it.
 - **Compute, then commit.** When a pass depends on order, compute what depends
   only on each element in parallel, then apply the results sequentially, in a
-  defined order. The obstacle pass in `worldgen` is an example.
+  defined order. The prop pass in `worldgen` is an example.
 - **The result never depends on the split.** `collect` and `unzip` keep the
   order of the items, so they are always safe. A reduction (`sum`, `reduce`,
   `fold`) is allowed only for an associative operation, such as integer

@@ -12,7 +12,7 @@
 //! 4. **Vegetation:** seamless noise, ranked among land tiles.
 //! 5. **Biome:** each tile's biome, from its fields and the biome table.
 //! 6. **Biome clean-up:** removes biome regions below a minimum size.
-//! 7. **Obstacles:** places the obstacles of each biome.
+//! 7. **Props:** places the props of each biome.
 //!
 //! The passes and their intermediate data stay private, so adding, replacing
 //! or reordering a pass changes only this crate.
@@ -21,8 +21,8 @@ mod biomes;
 mod fields;
 mod layer;
 mod noise;
-mod obstacles;
 mod params;
+mod props;
 mod space;
 
 use expanse_terrain::{BiomeTable, Fields, Terrain, Tile};
@@ -91,9 +91,15 @@ fn generate_checked_surface(seed: u64, params: &SurfaceParams, table: &BiomeTabl
     let mut terrain = Terrain::new(params.width_chunks, params.height_chunks, |tile| {
         let index = grid.index(tile).expect("the terrain fills canonical tiles");
         let biome = biomes[index];
-        Tile::new(fields[index], biome, table.biome(biome).is_impassable())
+        let def = table.biome(biome);
+        Tile::new(
+            fields[index],
+            biome,
+            def.movement(),
+            def.vision_obstruction(),
+        )
     })
     .expect("checked parameters give a terrain with tiles");
-    obstacles::place(&mut terrain, &space, table, &biomes);
+    props::place(&mut terrain, &space, table, &biomes);
     terrain.with_row_latitudes(space.into_row_latitudes())
 }

@@ -93,6 +93,8 @@ pub enum Shape {
     Boulder,
     /// A rounded bar filling the sprite, lying along its longer side.
     Capsule,
+    /// Small flat flecks scattered across the tile, with no ground shadow.
+    Scatter,
 }
 
 /// How to draw a sprite's placeholder.
@@ -339,19 +341,35 @@ fn draw_shape(shape: Shape, colour: Rgb, size: [u32; 2], anchor: [u32; 2]) -> Im
                 ((a - along).powi(2) + (b - centre).powi(2)).sqrt() <= radius
             }
             .then_some(Part::Main),
+            Shape::Scatter => {
+                let clumps = [
+                    (width * 0.30, height * 0.34, width * 0.14, height * 0.12),
+                    (width * 0.68, height * 0.42, width * 0.15, height * 0.13),
+                    (width * 0.46, height * 0.72, width * 0.16, height * 0.12),
+                ];
+                clumps
+                    .iter()
+                    .any(|&(cx, cy, rx, ry)| within_ellipse(x, y, (cx, cy), (rx, ry)))
+                    .then_some(Part::Main)
+            }
         }
     };
 
     let mut image = Image::new(size[0], size[1]);
-    // The shadow lies on the ground under the foot of the shape.
+    // The shadow lies on the ground under the foot of upright shapes.
     let foot = match shape {
-        Shape::Canopy | Shape::Cone => (anchor_x + tile / 2.0, anchor_y + tile * 0.85, tile * 0.45),
-        Shape::Boulder | Shape::Capsule => (width / 2.0, height - 2.5, width / 2.0 - 1.0),
+        Shape::Canopy | Shape::Cone => {
+            Some((anchor_x + tile / 2.0, anchor_y + tile * 0.85, tile * 0.45))
+        }
+        Shape::Boulder | Shape::Capsule => Some((width / 2.0, height - 2.5, width / 2.0 - 1.0)),
+        Shape::Scatter => None,
     };
     for y in 0..size[1] {
         for x in 0..size[0] {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            if within_ellipse(px, py, (foot.0, foot.1), (foot.2, 2.5)) {
+            if let Some(foot) = foot
+                && within_ellipse(px, py, (foot.0, foot.1), (foot.2, 2.5))
+            {
                 image.set(x, y, [0, 0, 0, SHADOW_ALPHA]);
             }
             let Some(part) = part_at(px, py) else {

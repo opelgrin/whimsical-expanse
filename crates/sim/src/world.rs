@@ -144,7 +144,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use expanse_core::grid::TilePos;
-    use expanse_terrain::{BiomeIndex, Fields, Tile};
+    use expanse_terrain::{BiomeIndex, Fields, Movement, Tile, VisionObstruction};
 
     use super::*;
 
@@ -166,7 +166,12 @@ mod tests {
             vegetation: 0,
         };
         Terrain::new(2, 1, |tile| {
-            Tile::new(fields, BiomeIndex(0), impassable(tile))
+            let movement = if impassable(tile) {
+                Movement::IMPASSABLE
+            } else {
+                Movement::CLEAR
+            };
+            Tile::new(fields, BiomeIndex(0), movement, VisionObstruction::NONE)
         })
         .expect("a terrain with tiles")
     }

@@ -189,7 +189,10 @@ mod tests {
         Container, GroundEntry, GroundIndex, GroundPairEntry, PADDING, Region, SpriteEntry,
     };
     use expanse_core::asset::{GroundId, SpriteId};
-    use expanse_terrain::{BiomeDefinition, BiomeIndex, BiomeTable, FieldRanges, Fields, Tile};
+    use expanse_terrain::{
+        BiomeDefinition, BiomeIndex, BiomeTable, FieldRanges, Fields, Movement, MovementDefinition,
+        Tile, VisionObstruction,
+    };
 
     use crate::assets::AssetContent;
 
@@ -251,8 +254,9 @@ mod tests {
                 },
                 map_colour: [0, 0, 0],
                 ground: ground_id(name),
-                impassable: false,
-                obstacles: Vec::new(),
+                movement: MovementDefinition::CLEAR,
+                vision_obstruction: 0.0,
+                props: Vec::new(),
             })
             .collect();
         let table = BiomeTable::new(biomes, Vec::new()).expect("valid table");
@@ -271,7 +275,10 @@ mod tests {
             moisture: 0,
             vegetation: 0,
         };
-        Terrain::new(1, 1, |_| Tile::new(fields, biome, false)).expect("valid terrain")
+        Terrain::new(1, 1, |_| {
+            Tile::new(fields, biome, Movement::CLEAR, VisionObstruction::NONE)
+        })
+        .expect("valid terrain")
     }
 
     const DEEP: BiomeIndex = BiomeIndex(0);
@@ -297,8 +304,18 @@ mod tests {
 
         // Place shallow water on the east edge at y = 0 (north edge) and at
         // y = height - 1 (south edge), immediately west of column 0 across the seam.
-        terrain.set_biome(TilePos::new(width - 1, 0), SHALLOW, false);
-        terrain.set_biome(TilePos::new(width - 1, height - 1), SHALLOW, false);
+        terrain.set_biome(
+            TilePos::new(width - 1, 0),
+            SHALLOW,
+            Movement::CLEAR,
+            VisionObstruction::NONE,
+        );
+        terrain.set_biome(
+            TilePos::new(width - 1, height - 1),
+            SHALLOW,
+            Movement::CLEAR,
+            VisionObstruction::NONE,
+        );
 
         // Tile (0, 0): West neighbour wraps to (width - 1, 0) = SHALLOW.
         // North/NE/NW are beyond the north edge -> count as present.
@@ -341,9 +358,24 @@ mod tests {
         // - West is DEEP (rank 0)
         // - North is SHALLOW (rank 1)
         // - East is GRASS (rank 3, higher than SAND -> must not be drawn on (5, 5))
-        terrain.set_biome(TilePos::new(4, 5), DEEP, false);
-        terrain.set_biome(TilePos::new(5, 4), SHALLOW, false);
-        terrain.set_biome(TilePos::new(6, 5), GRASS, false);
+        terrain.set_biome(
+            TilePos::new(4, 5),
+            DEEP,
+            Movement::CLEAR,
+            VisionObstruction::NONE,
+        );
+        terrain.set_biome(
+            TilePos::new(5, 4),
+            SHALLOW,
+            Movement::CLEAR,
+            VisionObstruction::NONE,
+        );
+        terrain.set_biome(
+            TilePos::new(6, 5),
+            GRASS,
+            Movement::CLEAR,
+            VisionObstruction::NONE,
+        );
 
         let layers = layers_at(&terrain, &assets, 5, 5);
         assert_eq!(layers.len(), 3);
@@ -382,14 +414,24 @@ mod tests {
 
         // 1. Grass directly over shallow water -> uses pair block.
         let mut over_shallow = uniform_terrain(GRASS);
-        over_shallow.set_biome(TilePos::new(4, 5), SHALLOW, false);
+        over_shallow.set_biome(
+            TilePos::new(4, 5),
+            SHALLOW,
+            Movement::CLEAR,
+            VisionObstruction::NONE,
+        );
         let layers = layers_at(&over_shallow, &assets, 5, 5);
         assert_eq!(layers.len(), 2);
         assert_eq!(layers[1].block, grass_over_shallow);
 
         // 2. Grass over deep water (no shallow water) -> uses grass's own block.
         let mut over_deep = uniform_terrain(GRASS);
-        over_deep.set_biome(TilePos::new(4, 5), DEEP, false);
+        over_deep.set_biome(
+            TilePos::new(4, 5),
+            DEEP,
+            Movement::CLEAR,
+            VisionObstruction::NONE,
+        );
         let layers = layers_at(&over_deep, &assets, 5, 5);
         assert_eq!(layers.len(), 2);
         assert_eq!(layers[1].block, grass_own);
@@ -397,8 +439,18 @@ mod tests {
         // 3. Deep, shallow, and grass meet -> shallow is directly beneath grass
         //    -> uses pair block.
         let mut deep_and_shallow = uniform_terrain(GRASS);
-        deep_and_shallow.set_biome(TilePos::new(4, 5), DEEP, false);
-        deep_and_shallow.set_biome(TilePos::new(5, 4), SHALLOW, false);
+        deep_and_shallow.set_biome(
+            TilePos::new(4, 5),
+            DEEP,
+            Movement::CLEAR,
+            VisionObstruction::NONE,
+        );
+        deep_and_shallow.set_biome(
+            TilePos::new(5, 4),
+            SHALLOW,
+            Movement::CLEAR,
+            VisionObstruction::NONE,
+        );
         let layers = layers_at(&deep_and_shallow, &assets, 5, 5);
         assert_eq!(layers.len(), 3);
         assert_eq!(layers[1].block, assets.ground_block(GroundRank(1)));
@@ -407,8 +459,18 @@ mod tests {
         // 4. Shallow, sand, and grass meet -> sand is immediately beneath grass
         //    (not shallow) -> uses grass's own block.
         let mut with_sand_between = uniform_terrain(GRASS);
-        with_sand_between.set_biome(TilePos::new(4, 5), SHALLOW, false);
-        with_sand_between.set_biome(TilePos::new(5, 4), SAND, false);
+        with_sand_between.set_biome(
+            TilePos::new(4, 5),
+            SHALLOW,
+            Movement::CLEAR,
+            VisionObstruction::NONE,
+        );
+        with_sand_between.set_biome(
+            TilePos::new(5, 4),
+            SAND,
+            Movement::CLEAR,
+            VisionObstruction::NONE,
+        );
         let layers = layers_at(&with_sand_between, &assets, 5, 5);
         assert_eq!(layers.len(), 3);
         assert_eq!(layers[2].block, grass_own);
@@ -421,7 +483,12 @@ mod tests {
         let assets = assets_with_pairs(&[]);
         let mut terrain = uniform_terrain(GRASS);
         // One shallow-water tile creates a transition layer on its 8 neighbours.
-        terrain.set_biome(TilePos::new(5, 5), SHALLOW, false);
+        terrain.set_biome(
+            TilePos::new(5, 5),
+            SHALLOW,
+            Movement::CLEAR,
+            VisionObstruction::NONE,
+        );
 
         let mesh = build_chunk_mesh(&terrain, &assets, ChunkPos { x: 0, y: 0 });
         let tile_count = usize::try_from(CHUNK_SIZE * CHUNK_SIZE).expect("fits in usize");

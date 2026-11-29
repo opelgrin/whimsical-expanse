@@ -1,4 +1,4 @@
-//! The view panel: what colours the terrain, and the obstacle layer.
+//! The view panel: what colours the terrain, and the prop layer.
 
 use expanse_render::{TerrainDisplay, TerrainView};
 use expanse_terrain::Field;
@@ -23,10 +23,10 @@ pub(super) fn show(ui: &mut egui::Ui, display: TerrainDisplay, requests: &mut Ve
                 }
             }
         });
-    let mut obstacles = display.obstacles;
-    if ui.checkbox(&mut obstacles, "Obstacle layer").changed() {
+    let mut props = display.props;
+    if ui.checkbox(&mut props, "Prop layer").changed() {
         requests.push(OverlayRequest::SetDisplay(TerrainDisplay {
-            obstacles,
+            props,
             ..display
         }));
     }

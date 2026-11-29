@@ -41,7 +41,7 @@ pub struct OverlayStatus<'a> {
     pub display: TerrainDisplay,
     /// The tile under the cursor, if any.
     pub inspected: Option<&'a TileReport>,
-    /// The biomes and obstacle kinds the terrain refers to.
+    /// The biomes and prop kinds the terrain refers to.
     pub biome_table: &'a BiomeTable,
     /// Why the last regeneration failed, if it did.
     pub generation_error: Option<&'a str>,
