@@ -358,15 +358,12 @@ impl App {
             return;
         }
         let snapshots = simulation.latest_snapshots();
-        let fast_forward_to = match simulation.run_state() {
-            RunState::FastForwarding(target) => Some(target),
-            RunState::AtSpeed(speed) => {
-                // Adopts the pause that ends a fast-forward. Otherwise the
-                // speed is the one this window last selected.
-                self.speed.select(speed);
-                None
-            }
-        };
+        let run = simulation.run_state();
+        if let RunState::AtSpeed(speed) = run {
+            // Adopts the pause that ends a fast-forward. Otherwise the speed is
+            // the one this window last selected.
+            self.speed.select(speed);
+        }
         let inspected = self
             .input
             .cursor()
@@ -386,8 +383,7 @@ impl App {
                 tick: snapshots.current.tick,
                 date: snapshots.current.date,
                 calendar: self.genesis.world.calendar,
-                speed: self.speed.current,
-                fast_forward_to,
+                run,
                 display: self.display,
                 inspected: inspected.as_ref(),
                 biome_table: &self.genesis.biome_table,
@@ -469,7 +465,6 @@ impl ApplicationHandler for App {
                 seed: self.genesis.world.seed,
                 surface: self.genesis.surface.clone(),
             },
-            self.genesis.world.calendar.ticks_per_season(),
         );
         self.graphics = Some(Graphics {
             window,

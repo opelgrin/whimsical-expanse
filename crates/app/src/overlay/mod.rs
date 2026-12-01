@@ -24,6 +24,7 @@ pub use generation::GenerationSettings;
 
 use crate::inspector::TileReport;
 use crate::pacer::Speed;
+use crate::simulation_thread::RunState;
 
 /// The weight of the newest frame in the averaged frame time. Small enough
 /// that the displayed rate is readable, large enough to follow a change
@@ -39,10 +40,8 @@ pub struct OverlayStatus<'a> {
     pub date: Date,
     /// The world's calendar lengths.
     pub calendar: Calendar,
-    /// The selected simulation speed.
-    pub speed: Speed,
-    /// The target tick of an active fast-forward, if any.
-    pub fast_forward_to: Option<Tick>,
+    /// How the simulation runs: at a speed, or fast-forwarding.
+    pub run: RunState,
     /// What the terrain shows.
     pub display: TerrainDisplay,
     /// The tile under the cursor, if any.
@@ -100,7 +99,8 @@ pub struct DebugOverlay {
     context: egui::Context,
     window_input: egui_winit::State,
     average_frame_seconds: Option<f32>,
-    /// Target tick edited in the fast-forward field.
+    /// The tick typed in the fast-forward field. It starts at 0, which keeps
+    /// Go disabled until a later tick is entered.
     fast_forward_target: u64,
     /// The settings being edited for the next world.
     generation: GenerationSettings,
@@ -109,14 +109,9 @@ pub struct DebugOverlay {
 
 impl DebugOverlay {
     /// Creates a hidden overlay for `window`, whose generation settings start
-    /// as `generation` and whose fast-forward field starts at
-    /// `default_fast_forward_ticks`.
+    /// as `generation`.
     #[must_use]
-    pub fn new(
-        window: &Window,
-        generation: GenerationSettings,
-        default_fast_forward_ticks: u64,
-    ) -> Self {
+    pub fn new(window: &Window, generation: GenerationSettings) -> Self {
         let context = egui::Context::default();
         #[expect(
             clippy::cast_possible_truncation,
@@ -135,7 +130,7 @@ impl DebugOverlay {
             context,
             window_input,
             average_frame_seconds: None,
-            fast_forward_target: default_fast_forward_ticks,
+            fast_forward_target: 0,
             generation,
             atlas_viewer: atlas::AtlasViewer::default(),
         }
@@ -249,9 +244,8 @@ fn show(
             speed::show(
                 ui,
                 status.tick,
-                status.speed,
+                status.run,
                 status.calendar,
-                status.fast_forward_to,
                 fast_forward_target,
                 requests,
             );
