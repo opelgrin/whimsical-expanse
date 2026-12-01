@@ -108,12 +108,6 @@ impl World {
         self.tick
     }
 
-    /// The world's calendar.
-    #[must_use]
-    pub const fn calendar(&self) -> Calendar {
-        self.config.calendar
-    }
-
     /// Advances the world by one tick.
     pub fn advance(&mut self) {
         self.tick = self.tick.after(1);

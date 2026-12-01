@@ -236,7 +236,7 @@ fn show(
                 hour,
                 minute,
                 status.date.day_of_year() + 1,
-                status.date.days_per_year(),
+                status.calendar.days_per_year(),
             ));
             if let Some(seconds) = average_frame_seconds {
                 ui.label(format!(

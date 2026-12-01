@@ -70,18 +70,6 @@ impl Season {
         }
     }
 
-    /// The season at calendar index `index`, or `None` if `index >= 4`.
-    #[must_use]
-    pub const fn from_index(index: usize) -> Option<Self> {
-        match index {
-            0 => Some(Self::Spring),
-            1 => Some(Self::Summer),
-            2 => Some(Self::Autumn),
-            3 => Some(Self::Winter),
-            _ => None,
-        }
-    }
-
     /// The season half a year apart (opposite hemisphere).
     #[must_use]
     pub const fn opposite(self) -> Self {
@@ -227,12 +215,6 @@ impl Calendar {
         self.days_per_season
     }
 
-    /// The season at tick 0.
-    #[must_use]
-    pub const fn start_season(self) -> Season {
-        self.start_season
-    }
-
     /// Days in a full four-season year.
     #[must_use]
     pub const fn days_per_year(self) -> u64 {
@@ -278,8 +260,7 @@ impl Calendar {
             day_of_season,
             day_of_year,
             tick_of_day,
-            ticks_per_day: self.ticks_per_day,
-            days_per_season: self.days_per_season,
+            calendar: self,
         }
     }
 }
@@ -296,8 +277,9 @@ pub struct Date {
     day_of_season: u64,
     day_of_year: u64,
     tick_of_day: u64,
-    ticks_per_day: u64,
-    days_per_season: u64,
+    /// The calendar that produced this date, whose lengths give the clock
+    /// time and the share of the year.
+    calendar: Calendar,
 }
 
 impl Date {
@@ -337,18 +319,6 @@ impl Date {
         self.tick_of_day
     }
 
-    /// Days in one season of the calendar that produced this date.
-    #[must_use]
-    pub const fn days_per_season(self) -> u64 {
-        self.days_per_season
-    }
-
-    /// Days in one year of the calendar that produced this date.
-    #[must_use]
-    pub const fn days_per_year(self) -> u64 {
-        self.days_per_season * 4
-    }
-
     /// Fraction of the current day elapsed, in `[0, 1)`.
     #[must_use]
     pub fn time_of_day(self) -> f64 {
@@ -357,7 +327,7 @@ impl Date {
             reason = "time of day is a ratio for presentation and climate"
         )]
         {
-            self.tick_of_day as f64 / self.ticks_per_day as f64
+            self.tick_of_day as f64 / self.calendar.ticks_per_day() as f64
         }
     }
 
@@ -369,7 +339,8 @@ impl Date {
     /// minutes in `0..60`.
     #[must_use]
     pub fn hour_and_minute(self) -> (u8, u8) {
-        let total_minutes = u128::from(self.tick_of_day) * 1440 / u128::from(self.ticks_per_day);
+        let total_minutes =
+            u128::from(self.tick_of_day) * 1440 / u128::from(self.calendar.ticks_per_day());
         let hour = u8::try_from(total_minutes / 60).expect("hour is in 0..24");
         let minute = u8::try_from(total_minutes % 60).expect("minute is in 0..60");
         (hour, minute)
@@ -378,15 +349,14 @@ impl Date {
     /// Fraction of the calendar year elapsed since spring day 0, in `[0, 1)`.
     #[must_use]
     pub fn year_progress(self) -> f64 {
-        let ticks_in_year = u128::from(self.days_per_year()) * u128::from(self.ticks_per_day);
-        let elapsed_in_year = u128::from(self.day_of_year) * u128::from(self.ticks_per_day)
-            + u128::from(self.tick_of_day);
+        // Less than the ticks in a year, which `Calendar::new` checked fit.
+        let elapsed_in_year = self.day_of_year * self.calendar.ticks_per_day() + self.tick_of_day;
         #[expect(
             clippy::cast_precision_loss,
             reason = "year progress is a ratio in [0, 1) for climate curves"
         )]
         {
-            elapsed_in_year as f64 / ticks_in_year as f64
+            elapsed_in_year as f64 / self.calendar.ticks_per_year() as f64
         }
     }
 }
