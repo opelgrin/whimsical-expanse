@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use expanse_core::grid::TilePos;
-use expanse_core::time::Tick;
 use expanse_render::{
     Assets, AtlasTexture, Camera, CameraConfig, Interpolation, InvalidCameraConfig, MapPalette,
     RenderError, Renderer, ScreenPoint, TerrainDisplay, TerrainStyle, TerrainView, Viewport,
@@ -29,7 +28,7 @@ use crate::overlay::{
     AssetReading, DebugOverlay, GenerationSettings, OverlayRequest, OverlayStatus,
 };
 use crate::pacer::{Speed, TickPacer};
-use crate::simulation_thread::SimulationHandle;
+use crate::simulation_thread::{RunState, SimulationHandle};
 
 /// Configuration for opening the game window and running the simulation.
 pub struct AppConfig {
@@ -130,7 +129,6 @@ pub fn run(
         input: InputState::new(config.input),
         camera_controls: CameraControls::new(config.camera_controls),
         speed: SpeedSelection::new(config.initial_speed),
-        fast_forward_to: None,
         occluded: false,
         simulation: Some(simulation),
         graphics: None,
@@ -229,7 +227,6 @@ struct App {
     input: InputState,
     camera_controls: CameraControls,
     speed: SpeedSelection,
-    fast_forward_to: Option<Tick>,
     occluded: bool,
     simulation: Option<SimulationHandle>,
     graphics: Option<Graphics>,
@@ -239,7 +236,6 @@ struct App {
 
 impl App {
     fn change_speed(&mut self, change: impl FnOnce(&mut SpeedSelection)) {
-        self.fast_forward_to = None;
         change(&mut self.speed);
         if let Some(simulation) = &self.simulation {
             simulation.set_speed(self.speed.current);
@@ -257,7 +253,6 @@ impl App {
                 }
             }
             OverlayRequest::FastForwardTo(target) => {
-                self.fast_forward_to = Some(target);
                 if let Some(simulation) = &self.simulation {
                     simulation.fast_forward_to(target);
                 }
@@ -295,7 +290,6 @@ impl App {
                 ));
                 self.genesis = genesis;
                 self.generation_error = None;
-                self.fast_forward_to = None;
             }
             Err(err) => self.generation_error = Some(err.to_string()),
         }
@@ -364,12 +358,15 @@ impl App {
             return;
         }
         let snapshots = simulation.latest_snapshots();
-        if let Some(target) = self.fast_forward_to
-            && snapshots.current.tick >= target
-        {
-            self.fast_forward_to = None;
-            self.speed.select(Speed::Paused);
-        }
+        let fast_forward_to = match simulation.run_state() {
+            RunState::FastForwarding(target) => Some(target),
+            RunState::AtSpeed(speed) => {
+                // Adopts the pause that ends a fast-forward. Otherwise the
+                // speed is the one this window last selected.
+                self.speed.select(speed);
+                None
+            }
+        };
         let inspected = self
             .input
             .cursor()
@@ -390,7 +387,7 @@ impl App {
                 date: snapshots.current.date,
                 calendar: self.genesis.world.calendar,
                 speed: self.speed.current,
-                fast_forward_to: self.fast_forward_to,
+                fast_forward_to,
                 display: self.display,
                 inspected: inspected.as_ref(),
                 biome_table: &self.genesis.biome_table,

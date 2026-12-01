@@ -66,6 +66,27 @@ enum Mode {
     FastForward(Tick),
 }
 
+/// How the simulation runs, as its controls were last set: by a request, or by
+/// the simulation itself, which pauses once a fast-forward reaches its target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunState {
+    /// Running at this speed, or paused. Single steps still to run count as
+    /// paused.
+    AtSpeed(Speed),
+    /// Running as fast as possible until this tick, then pausing.
+    FastForwarding(Tick),
+}
+
+impl From<Mode> for RunState {
+    fn from(mode: Mode) -> Self {
+        match mode {
+            Mode::Running(speed) => Self::AtSpeed(speed),
+            Mode::Stepping(_) => Self::AtSpeed(Speed::Paused),
+            Mode::FastForward(target) => Self::FastForwarding(target),
+        }
+    }
+}
+
 /// The ticks the simulation thread runs next, taken from the controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
@@ -216,6 +237,13 @@ impl SimulationHandle {
     /// single steps not yet run.
     pub fn fast_forward_to(&self, target: Tick) {
         self.update_controls(|controls| controls.mode = Mode::FastForward(target));
+    }
+
+    /// How the simulation runs now. A request shows here as soon as it is
+    /// made; a fast-forward shows as paused once its last batch has started.
+    #[must_use]
+    pub fn run_state(&self) -> RunState {
+        lock(&self.slots.controls).mode.into()
     }
 
     /// The most recently published snapshots.
@@ -540,6 +568,7 @@ mod tests {
             .wait_for_tick(Tick::new(target))
             .expect("the simulation is running");
         assert_eq!(snapshots.current.tick, Tick::new(target));
+        assert_eq!(simulation.run_state(), RunState::AtSpeed(Speed::Paused));
 
         let mut direct = world();
         for _ in 0..target {
