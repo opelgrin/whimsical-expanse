@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use expanse_core::grid::TilePos;
+use expanse_core::time::Tick;
 use expanse_render::{
     Assets, AtlasTexture, Camera, CameraConfig, Interpolation, InvalidCameraConfig, MapPalette,
     RenderError, Renderer, ScreenPoint, TerrainDisplay, TerrainStyle, TerrainView, Viewport,
@@ -129,6 +130,7 @@ pub fn run(
         input: InputState::new(config.input),
         camera_controls: CameraControls::new(config.camera_controls),
         speed: SpeedSelection::new(config.initial_speed),
+        fast_forward_to: None,
         occluded: false,
         simulation: Some(simulation),
         graphics: None,
@@ -227,6 +229,7 @@ struct App {
     input: InputState,
     camera_controls: CameraControls,
     speed: SpeedSelection,
+    fast_forward_to: Option<Tick>,
     occluded: bool,
     simulation: Option<SimulationHandle>,
     graphics: Option<Graphics>,
@@ -236,6 +239,7 @@ struct App {
 
 impl App {
     fn change_speed(&mut self, change: impl FnOnce(&mut SpeedSelection)) {
+        self.fast_forward_to = None;
         change(&mut self.speed);
         if let Some(simulation) = &self.simulation {
             simulation.set_speed(self.speed.current);
@@ -250,6 +254,12 @@ impl App {
             OverlayRequest::Step => {
                 if let Some(simulation) = &self.simulation {
                     simulation.step();
+                }
+            }
+            OverlayRequest::FastForwardTo(target) => {
+                self.fast_forward_to = Some(target);
+                if let Some(simulation) = &self.simulation {
+                    simulation.fast_forward_to(target);
                 }
             }
             OverlayRequest::SetDisplay(display) => self.display = display,
@@ -285,6 +295,7 @@ impl App {
                 ));
                 self.genesis = genesis;
                 self.generation_error = None;
+                self.fast_forward_to = None;
             }
             Err(err) => self.generation_error = Some(err.to_string()),
         }
@@ -353,17 +364,33 @@ impl App {
             return;
         }
         let snapshots = simulation.latest_snapshots();
+        if let Some(target) = self.fast_forward_to
+            && snapshots.current.tick >= target
+        {
+            self.fast_forward_to = None;
+            self.speed.select(Speed::Paused);
+        }
         let inspected = self
             .input
             .cursor()
             .and_then(|cursor| self.camera.tile_at(cursor, viewport))
-            .and_then(|tile| inspect(&snapshots.current.terrain, tile));
+            .and_then(|tile| {
+                inspect(
+                    &snapshots.current.terrain,
+                    tile,
+                    snapshots.current.date,
+                    self.assets.seasonal_style(),
+                )
+            });
         let overlay_frame = graphics.overlay.run(
             &graphics.window,
             dt,
             OverlayStatus {
                 tick: snapshots.current.tick,
+                date: snapshots.current.date,
+                calendar: self.genesis.world.calendar,
                 speed: self.speed.current,
+                fast_forward_to: self.fast_forward_to,
                 display: self.display,
                 inspected: inspected.as_ref(),
                 biome_table: &self.genesis.biome_table,
@@ -445,6 +472,7 @@ impl ApplicationHandler for App {
                 seed: self.genesis.world.seed,
                 surface: self.genesis.surface.clone(),
             },
+            self.genesis.world.calendar.ticks_per_season(),
         );
         self.graphics = Some(Graphics {
             window,
@@ -594,6 +622,7 @@ fn now() -> Instant {
 
 #[cfg(test)]
 mod tests {
+    use expanse_core::time::{Calendar, Season};
     use expanse_sim::WorldConfig;
     use expanse_terrain::{
         BiomeIndex, CHUNK_SIZE, Fields, Movement, Terrain, Tile, VisionObstruction,
@@ -646,6 +675,7 @@ mod tests {
         let config = WorldConfig {
             seed: 1,
             ticks_per_step: 2,
+            calendar: Calendar::new(100, 10, Season::Spring).expect("valid calendar"),
         };
         let world = World::new(config, surface).expect("valid world");
         let start = world.snapshot().entities[0].motion.from;

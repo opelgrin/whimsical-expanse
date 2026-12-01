@@ -18,7 +18,7 @@ pub use biome::{
     InvalidBiomeTable, PropKind, PropKindDefinition, PropProblem, Variation,
 };
 pub use chunks::{CHUNK_SIZE, ChunkPos, ChunkStamp, Terrain};
-pub use climate::{Latitude, TimeOfYear, temperature_at};
+pub use climate::{Latitude, season_at, temperature_at};
 pub use field::{
     Field, Fields, HIGHEST_CELSIUS, LOWEST_CELSIUS, SEA_LEVEL, temperature_from_celsius,
 };

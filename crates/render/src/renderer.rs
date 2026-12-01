@@ -337,6 +337,7 @@ impl<'window> Renderer<'window> {
                 &self.queue,
                 visible,
                 &interpolation.current.terrain,
+                interpolation.current.date.season(),
                 assets,
             );
         }

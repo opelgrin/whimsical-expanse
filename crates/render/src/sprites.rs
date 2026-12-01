@@ -13,6 +13,7 @@ use std::iter;
 use bytemuck::{Pod, Zeroable};
 use expanse_assets::{Overhang, SpriteIndex, TILE_SIZE};
 use expanse_core::grid::TilePos;
+use expanse_core::time::Season;
 use expanse_terrain::{PropCell, PropIndex, SpriteLayer};
 
 use crate::assets::Assets;
@@ -57,6 +58,7 @@ struct SortableSprite {
     x: f32,
     key: SpriteKey,
     sprite: SpriteIndex,
+    variant: Season,
 }
 
 /// Reusable per-frame sprite draw list: sorted instances and their atlas runs.
@@ -90,6 +92,7 @@ impl SpriteScene {
         };
 
         let terrain = &interpolation.current.terrain;
+        let calendar_season = interpolation.current.date.season();
         let container = assets.container();
         let range = expanded_range(
             visible,
@@ -98,7 +101,7 @@ impl SpriteScene {
         );
 
         if include_props {
-            self.gather_props(terrain, range, assets, container);
+            self.gather_props(terrain, range, calendar_season, assets, container);
         }
 
         #[expect(
@@ -116,6 +119,14 @@ impl SpriteScene {
             if position.y + 1.0 <= min_y || position.y >= end_y {
                 continue;
             }
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "visible entity tile coordinates fit within i32"
+            )]
+            let anchor = TilePos::new(position.x.floor() as i32, position.y.floor() as i32);
+            let variant = assets
+                .tile_season_mode(terrain, anchor)
+                .variant(calendar_season);
             for x in repeats(position.x, width, range) {
                 self.entries.push(SortableSprite {
                     layer: SpriteLayer::Standing,
@@ -124,6 +135,7 @@ impl SpriteScene {
                     x,
                     key: SpriteKey::Entity(id.0),
                     sprite: wanderer,
+                    variant,
                 });
             }
         }
@@ -144,12 +156,14 @@ impl SpriteScene {
         &mut self,
         terrain: &expanse_terrain::Terrain,
         range: VisibleTileRange,
+        calendar_season: Season,
         assets: &Assets,
         container: &expanse_assets::Container,
     ) {
         for y in range.min_y..=range.max_y {
             for x in range.min_x..=range.max_x {
-                let Some(tile) = terrain.tile(TilePos::new(x, y)) else {
+                let pos = TilePos::new(x, y);
+                let Some(tile) = terrain.tile(pos) else {
                     continue;
                 };
                 let PropCell::Anchor(kind) = tile.prop() else {
@@ -157,6 +171,9 @@ impl SpriteScene {
                 };
                 let resolved = assets.prop_sprite(kind);
                 let height_px = container.sprite(resolved.sprite).size()[1];
+                let variant = assets
+                    .tile_season_mode(terrain, pos)
+                    .variant(calendar_season);
                 #[expect(
                     clippy::cast_precision_loss,
                     reason = "visible tile coordinates fit within f32"
@@ -169,6 +186,7 @@ impl SpriteScene {
                     x: ax,
                     key: SpriteKey::Prop(kind),
                     sprite: resolved.sprite,
+                    variant,
                 });
             }
         }
@@ -179,8 +197,12 @@ impl SpriteScene {
         let tile = TILE_SIZE as f32;
         for entry in &self.entries {
             let sprite = container.sprite(entry.sprite);
-            // Variant 0, frame 0 until M1 item 6 selects seasonal variants.
-            let region = sprite.variants()[0][0];
+            let variants = sprite.variants();
+            let region = if variants.len() == 1 {
+                variants[0][0]
+            } else {
+                variants[entry.variant.index()][0]
+            };
             let [width_px, height_px] = sprite.size();
             let [anchor_x, anchor_y] = sprite.anchor();
             #[expect(
@@ -261,14 +283,15 @@ mod tests {
     use expanse_assets::{Container, GroundEntry, PADDING, Region, SpriteEntry};
     use expanse_core::asset::{GroundId, SpriteId};
     use expanse_core::grid::TileOffset;
-    use expanse_core::time::Tick;
+    use expanse_core::time::{Calendar, Tick};
     use expanse_sim::{EntityId, EntityView, Motion, Snapshot};
     use expanse_terrain::{
-        BiomeDefinition, BiomeIndex, BiomeTable, FieldRanges, Fields, Footprint, Movement,
-        MovementDefinition, PropKindDefinition, Terrain, Tile, VisionObstruction,
+        BiomeDefinition, BiomeIndex, BiomeTable, CHUNK_SIZE, FieldRanges, Fields, Footprint,
+        Latitude, Movement, MovementDefinition, PropKindDefinition, Terrain, Tile,
+        VisionObstruction, temperature_from_celsius,
     };
 
-    use crate::assets::AssetContent;
+    use crate::assets::{AssetContent, SeasonalStyle};
     use crate::camera::{CameraConfig, WorldPoint};
 
     use super::*;
@@ -397,6 +420,10 @@ mod tests {
         let content = AssetContent {
             drawing_order: vec![ground_id("grass")],
             wanderer_sprite: sprite_id("walker"),
+            seasonal: SeasonalStyle {
+                evergreen_swing_threshold_celsius: 10.0,
+                fixed_variant: Season::Summer,
+            },
         };
         let assets = Assets::resolve(container, &table, &content).expect("assets resolve");
         (table, assets)
@@ -440,6 +467,11 @@ mod tests {
     /// A snapshot of `terrain` with an entity standing still on each of
     /// `entities`.
     fn snapshot(terrain: &Terrain, entities: &[(i32, i32)]) -> Snapshot {
+        snapshot_in(terrain, entities, Season::Spring)
+    }
+
+    fn snapshot_in(terrain: &Terrain, entities: &[(i32, i32)], season: Season) -> Snapshot {
+        let calendar = Calendar::new(10, 1, season).expect("valid calendar");
         let entities = (0..)
             .zip(entities)
             .map(|(id, &(x, y))| {
@@ -457,6 +489,7 @@ mod tests {
             .collect();
         Snapshot {
             tick: Tick::ZERO,
+            date: calendar.date(Tick::ZERO),
             terrain: terrain.clone(),
             entities,
         }
@@ -726,5 +759,178 @@ mod tests {
             let columns: Vec<f32> = repeats(x, 32.0, range).take(4).collect();
             assert_eq!(columns, expected, "x = {x}, {range:?}");
         }
+    }
+
+    fn seasonal_test_assets() -> (Assets, Vec<Vec<Region>>, Region) {
+        let ground_region = Region {
+            atlas: 0,
+            x: PADDING,
+            y: PADDING,
+        };
+        let tree_variants: Vec<Vec<Region>> = Season::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                vec![Region {
+                    atlas: 0,
+                    x: 100 + u32::try_from(i).expect("small") * 20,
+                    y: 40,
+                }]
+            })
+            .collect();
+        let rock_region = Region {
+            atlas: 0,
+            x: 200,
+            y: 40,
+        };
+        let container = Container::new(
+            Vec::new(),
+            vec![GroundEntry::new(
+                ground_id("grass"),
+                vec![vec![ground_region]],
+            )],
+            Vec::new(),
+            vec![
+                SpriteEntry::new(
+                    sprite_id("tree"),
+                    [TILE_SIZE, TILE_SIZE],
+                    [0, 0],
+                    tree_variants.clone(),
+                ),
+                SpriteEntry::new(
+                    sprite_id("rock"),
+                    [TILE_SIZE, TILE_SIZE],
+                    [0, 0],
+                    vec![vec![rock_region]],
+                ),
+                SpriteEntry::new(
+                    sprite_id("walker"),
+                    [TILE_SIZE, TILE_SIZE],
+                    [0, 0],
+                    vec![vec![ground_region]],
+                ),
+            ],
+        );
+        let table = BiomeTable::new(
+            vec![BiomeDefinition {
+                name: "plain".to_owned(),
+                ranges: FieldRanges::default(),
+                map_colour: [0, 0, 0],
+                ground: ground_id("grass"),
+                movement: MovementDefinition::CLEAR,
+                vision_obstruction: 0.0,
+                props: Vec::new(),
+            }],
+            vec![
+                PropKindDefinition {
+                    name: "tree".to_owned(),
+                    footprint: Vec::new(),
+                    movement: MovementDefinition::Impassable,
+                    vision_obstruction: 1.0,
+                    sprite: sprite_id("tree"),
+                    layer: SpriteLayer::Standing,
+                },
+                PropKindDefinition {
+                    name: "rock".to_owned(),
+                    footprint: Vec::new(),
+                    movement: MovementDefinition::Impassable,
+                    vision_obstruction: 0.0,
+                    sprite: sprite_id("rock"),
+                    layer: SpriteLayer::Standing,
+                },
+            ],
+        )
+        .expect("valid table");
+        let content = AssetContent {
+            drawing_order: vec![ground_id("grass")],
+            wanderer_sprite: sprite_id("walker"),
+            seasonal: SeasonalStyle {
+                evergreen_swing_threshold_celsius: 10.0,
+                fixed_variant: Season::Summer,
+            },
+        };
+        let assets = Assets::resolve(container, &table, &content).expect("valid assets");
+        (assets, tree_variants, rock_region)
+    }
+
+    /// Catches sprites that ignore seasonal variants, invert the wrong
+    /// hemisphere, or vary on low-swing evergreen tiles; and verifies
+    /// single-variant sprites never change across seasons.
+    #[test]
+    fn seasonal_sprites_follow_hemisphere_and_evergreen_threshold() {
+        let (assets, tree_variants, rock_region) = seasonal_test_assets();
+
+        let high_swing = Fields {
+            elevation: 0,
+            winter_temperature: temperature_from_celsius(0.0),
+            summer_temperature: temperature_from_celsius(20.0),
+            moisture: 0,
+            vegetation: 0,
+        };
+        let low_swing = Fields {
+            elevation: 0,
+            winter_temperature: temperature_from_celsius(24.0),
+            summer_temperature: temperature_from_celsius(28.0),
+            moisture: 0,
+            vegetation: 0,
+        };
+        let mut latitudes = vec![
+            Latitude::from_degrees(30.0).expect("valid");
+            usize::try_from(CHUNK_SIZE).expect("fits")
+        ];
+        latitudes[1] = Latitude::from_degrees(-30.0).expect("valid");
+        latitudes[2] = Latitude::from_degrees(-5.0).expect("valid");
+        let mut terrain = Terrain::new(1, 1, |pos| {
+            let fields = if pos.y == 2 { low_swing } else { high_swing };
+            Tile::new(
+                fields,
+                BiomeIndex(0),
+                Movement::CLEAR,
+                VisionObstruction::NONE,
+            )
+        })
+        .expect("valid terrain")
+        .with_row_latitudes(latitudes);
+
+        // Row 0 (north), row 1 (south), row 2 (south but low swing -> fixed Summer),
+        // and row 3 (north, single-variant rock).
+        for (y, prop_index) in [(0, 0), (1, 0), (2, 0), (3, 1)] {
+            terrain
+                .place_prop(
+                    TilePos::new(10, y),
+                    PropIndex(prop_index),
+                    &Footprint::single_tile(),
+                    Movement::IMPASSABLE,
+                    VisionObstruction::NONE,
+                )
+                .expect("free tile");
+        }
+
+        // In calendar Spring:
+        // - row 0 (north) -> Spring (index 0)
+        // - row 1 (south) -> Autumn (index 2)
+        // - row 2 (evergreen) -> Summer (index 1)
+        // - row 3 (single-variant rock) -> its only variant
+        let scene = draw(
+            &assets,
+            &snapshot_in(&terrain, &[], Season::Spring),
+            (10.0, 2.0),
+            200.0,
+        );
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "small integer coordinates fit in f32"
+        )]
+        let expected: Vec<[f32; 2]> = [
+            tree_variants[Season::Spring.index()][0],
+            tree_variants[Season::Autumn.index()][0],
+            tree_variants[Season::Summer.index()][0],
+            rock_region,
+        ]
+        .into_iter()
+        .map(|r| [r.x as f32, r.y as f32])
+        .collect();
+        let actual: Vec<[f32; 2]> = scene.instances.iter().map(|i| i.texel_origin).collect();
+        assert_eq!(actual, expected);
     }
 }

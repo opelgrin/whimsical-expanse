@@ -63,9 +63,9 @@ fn seasonal(summer: Rgb) -> Colours {
         colour
     };
     let spring = towards([150, 200, 90], 0.3);
-    let fall = towards([196, 140, 56], 0.45);
+    let autumn = towards([196, 140, 56], 0.45);
     let winter = towards([226, 232, 238], 0.6);
-    let colours: [Rgb; SEASONS] = [spring, summer, fall, winter];
+    let colours: [Rgb; SEASONS] = [spring, summer, autumn, winter];
     Colours::Seasonal(colours)
 }
 

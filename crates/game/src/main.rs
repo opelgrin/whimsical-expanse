@@ -19,6 +19,7 @@ use expanse_app::input::{
 };
 use expanse_app::pacer::{Speed, TickPacer};
 use expanse_app::window::{self, AppConfig};
+use expanse_core::time::{Calendar, Season};
 use expanse_render::{AssetContent, CameraConfig};
 use expanse_sim::WorldConfig;
 
@@ -27,6 +28,9 @@ use expanse_sim::WorldConfig;
 const DEFAULT_SEED: u64 = 1;
 const TICKS_PER_STEP: u64 = 10;
 const BASE_TICKS_PER_SECOND: u32 = 20;
+const DEFAULT_TICKS_PER_DAY: u64 = 36_000;
+const DEFAULT_DAYS_PER_SEASON: u64 = 28;
+const DEFAULT_START_SEASON: Season = Season::Spring;
 const MAX_SIMULATION_LAG: Duration = Duration::from_millis(250);
 
 /// Where `just cook` writes the cooked assets, relative to the repository
@@ -62,6 +66,7 @@ fn main() -> ExitCode {
         world: WorldConfig {
             seed: args.seed,
             ticks_per_step: TICKS_PER_STEP,
+            calendar: args.calendar,
         },
         surface: generation::surface_params(),
         biome_table: content::biome_table(),
@@ -69,6 +74,7 @@ fn main() -> ExitCode {
     let asset_content = AssetContent {
         drawing_order: content::drawing_order(),
         wanderer_sprite: content::wanderer_sprite(),
+        seasonal: content::seasonal_style(),
     };
     let assets = match load_assets(&args.assets, &genesis.biome_table, &asset_content) {
         Ok(assets) => assets,
@@ -149,8 +155,10 @@ fn default_bindings() -> Bindings {
 }
 
 /// What the command line chose.
+#[derive(Debug, PartialEq, Eq)]
 struct Args {
     seed: u64,
+    calendar: Calendar,
     /// The cooked assets to load.
     assets: PathBuf,
     /// Whether the window opens in fullscreen.
@@ -158,26 +166,50 @@ struct Args {
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
-    let mut parsed = Args {
-        seed: DEFAULT_SEED,
-        assets: PathBuf::from(DEFAULT_ASSETS),
-        fullscreen: false,
-    };
+    let mut seed = DEFAULT_SEED;
+    let mut ticks_per_day = DEFAULT_TICKS_PER_DAY;
+    let mut days_per_season = DEFAULT_DAYS_PER_SEASON;
+    let mut start_season = DEFAULT_START_SEASON;
+    let mut assets = PathBuf::from(DEFAULT_ASSETS);
+    let mut fullscreen = false;
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("`{flag}` needs a value"));
         match flag.as_str() {
             "--seed" => {
                 let value = value()?;
-                parsed.seed = value
+                seed = value
                     .parse()
                     .map_err(|_| format!("`--seed` expects a whole number, got `{value}`"))?;
             }
-            "--assets" => parsed.assets = PathBuf::from(value()?),
-            "--fullscreen" => parsed.fullscreen = true,
+            "--ticks-per-day" => {
+                let value = value()?;
+                ticks_per_day = value.parse().map_err(|_| {
+                    format!("`--ticks-per-day` expects a whole number, got `{value}`")
+                })?;
+            }
+            "--days-per-season" => {
+                let value = value()?;
+                days_per_season = value.parse().map_err(|_| {
+                    format!("`--days-per-season` expects a whole number, got `{value}`")
+                })?;
+            }
+            "--season" => {
+                let value = value()?;
+                start_season = value.parse().map_err(|err| format!("`--season`: {err}"))?;
+            }
+            "--assets" => assets = PathBuf::from(value()?),
+            "--fullscreen" => fullscreen = true,
             _ => return Err(format!("unknown argument `{flag}`")),
         }
     }
-    Ok(parsed)
+    let calendar = Calendar::new(ticks_per_day, days_per_season, start_season)
+        .map_err(|err| err.to_string())?;
+    Ok(Args {
+        seed,
+        calendar,
+        assets,
+        fullscreen,
+    })
 }
 
 #[expect(clippy::print_stderr, reason = "CLI and startup errors go to stderr")]
@@ -187,5 +219,59 @@ fn report_error(message: &str) {
 
 #[expect(clippy::print_stderr, reason = "usage help goes to stderr")]
 fn report_usage() {
-    eprintln!("usage: expanse-game [--seed N] [--assets PATH] [--fullscreen]");
+    eprintln!(
+        "usage: expanse-game [--seed N] [--ticks-per-day N] [--days-per-season N] [--season spring|summer|autumn|winter] [--assets PATH] [--fullscreen]"
+    );
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Args, String> {
+        parse_args(args.iter().map(|s| (*s).to_owned()))
+    }
+
+    /// Catches CLI flag regressions for calendar lengths, starting season, or
+    /// validation of invalid calendar flags.
+    #[test]
+    fn parses_calendar_flags_and_rejects_invalid_values() {
+        let defaults = parse(&[]).expect("defaults parse");
+        assert_eq!(
+            defaults.calendar,
+            Calendar::new(
+                DEFAULT_TICKS_PER_DAY,
+                DEFAULT_DAYS_PER_SEASON,
+                DEFAULT_START_SEASON
+            )
+            .expect("valid defaults")
+        );
+
+        let custom = parse(&[
+            "--seed",
+            "42",
+            "--ticks-per-day",
+            "20",
+            "--days-per-season",
+            "5",
+            "--season",
+            "autumn",
+            "--fullscreen",
+        ])
+        .expect("custom flags parse");
+        assert_eq!(custom.seed, 42);
+        assert!(custom.fullscreen);
+        assert_eq!(
+            custom.calendar,
+            Calendar::new(20, 5, Season::Autumn).expect("valid")
+        );
+
+        assert!(parse(&["--ticks-per-day", "0"]).is_err());
+        assert!(parse(&["--days-per-season", "0"]).is_err());
+        assert!(parse(&["--season", "fall"]).is_err());
+    }
 }

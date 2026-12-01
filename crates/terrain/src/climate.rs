@@ -1,4 +1,4 @@
-//! Latitude, and a tile's temperature through the year.
+//! Latitude, local seasons, and a tile's temperature through the year.
 //!
 //! A tile's climate is two temperatures, stored in its fields: its winter and
 //! summer temperatures, the coldest and the warmest average of the year. The
@@ -6,6 +6,8 @@
 //! needed, and it is the only code that combines climate with the date.
 
 use std::f64::consts::TAU;
+
+use expanse_core::time::{Date, Season};
 
 use crate::field::{Field, Fields};
 
@@ -49,31 +51,15 @@ impl Latitude {
     }
 }
 
-/// Stand-in: replaced by the calendar types in M1 item 6, which give
-/// [`temperature_at`] its date.
-///
-/// A moment of the year: the share of the year elapsed since it began, from
-/// 0 included to 1 excluded.
-///
-/// The calendar's seasons are spring, summer, autumn and winter, a quarter of
-/// the year each, in that order from the start of the year. They are the
-/// seasons north of the equator; south of it, a tile's season is half a year
-/// apart.
-#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
-pub struct TimeOfYear(f64);
-
-impl TimeOfYear {
-    /// The moment `elapsed` of the way through the year, or `None` unless
-    /// `0 <= elapsed < 1`.
-    #[must_use]
-    pub fn new(elapsed: f64) -> Option<Self> {
-        (0.0..1.0).contains(&elapsed).then_some(Self(elapsed))
-    }
-
-    /// The share of the year elapsed.
-    #[must_use]
-    pub const fn elapsed(self) -> f64 {
-        self.0
+/// The local season at `latitude` when the calendar is in `calendar_season`:
+/// identical to the calendar at or north of the equator, and shifted by half a
+/// year south of it.
+#[must_use]
+pub const fn season_at(latitude: Latitude, calendar_season: Season) -> Season {
+    if latitude.is_south() {
+        calendar_season.opposite()
+    } else {
+        calendar_season
     }
 }
 
@@ -82,13 +68,13 @@ impl TimeOfYear {
 const MIDSUMMER_NORTH: f64 = 0.375;
 
 /// The temperature, in degrees Celsius, of a tile with `fields` at
-/// `latitude`, at moment `time` of the year.
+/// `latitude`, on `date`.
 ///
 /// It follows a smooth yearly cycle that reaches the summer temperature in
 /// the middle of the tile's summer and the winter temperature half a year
 /// later, in the middle of its winter.
 #[must_use]
-pub fn temperature_at(fields: &Fields, latitude: Latitude, time: TimeOfYear) -> f64 {
+pub fn temperature_at(fields: &Fields, latitude: Latitude, date: Date) -> f64 {
     let winter = Field::WinterTemperature.to_unit(fields.winter_temperature);
     let summer = Field::SummerTemperature.to_unit(fields.summer_temperature);
     let midsummer = if latitude.is_south() {
@@ -97,7 +83,7 @@ pub fn temperature_at(fields: &Fields, latitude: Latitude, time: TimeOfYear) -> 
         MIDSUMMER_NORTH
     };
     let mean = f64::midpoint(winter, summer);
-    mean + (summer - winter) / 2.0 * libm::cos((time.elapsed() - midsummer) * TAU)
+    mean + (summer - winter) / 2.0 * libm::cos((date.year_progress() - midsummer) * TAU)
 }
 
 // ============================================================================
@@ -106,6 +92,8 @@ pub fn temperature_at(fields: &Fields, latitude: Latitude, time: TimeOfYear) -> 
 
 #[cfg(test)]
 mod tests {
+    use expanse_core::time::{Calendar, Tick};
+
     use super::*;
     use crate::field::temperature_from_celsius;
 
@@ -122,10 +110,11 @@ mod tests {
     /// The moment of the year with the highest and the lowest temperature,
     /// sampled every 1/96 of the year, and those temperatures.
     fn extremes(fields: &Fields, latitude: Latitude) -> ((f64, f64), (f64, f64)) {
+        let calendar = Calendar::new(1, 24, Season::Spring).expect("valid calendar");
         let samples: Vec<(f64, f64)> = (0..96)
             .map(|step| {
-                let time = TimeOfYear::new(f64::from(step) / 96.0).expect("within the year");
-                (time.elapsed(), temperature_at(fields, latitude, time))
+                let date = calendar.date(Tick::new(step));
+                (date.year_progress(), temperature_at(fields, latitude, date))
             })
             .collect();
         let by_temperature = |a: &&(f64, f64), b: &&(f64, f64)| a.1.total_cmp(&b.1);
@@ -150,6 +139,20 @@ mod tests {
             assert_eq!(coldest_at, midwinter, "{degrees}°");
             assert!((warmest - 21.0).abs() < tolerance, "{degrees}°: {warmest}");
             assert!((coldest + 12.0).abs() < tolerance, "{degrees}°: {coldest}");
+        }
+    }
+
+    /// Catches a local season that fails to invert south of the equator or
+    /// flips north/equator rows.
+    #[test]
+    fn southern_hemisphere_experiences_opposite_season() {
+        let north = Latitude::from_degrees(45.0).expect("valid");
+        let equator = Latitude::EQUATOR;
+        let south = Latitude::from_degrees(-30.0).expect("valid");
+        for season in Season::ALL {
+            assert_eq!(season_at(north, season), season);
+            assert_eq!(season_at(equator, season), season);
+            assert_eq!(season_at(south, season), season.opposite());
         }
     }
 }

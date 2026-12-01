@@ -1,7 +1,7 @@
 //! What presentation sees of the world.
 
 use expanse_core::grid::TilePos;
-use expanse_core::time::Tick;
+use expanse_core::time::{Date, Tick};
 use expanse_terrain::Terrain;
 
 /// Identifies an entity.
@@ -38,6 +38,7 @@ pub struct EntityView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
     pub tick: Tick,
+    pub date: Date,
     pub terrain: Terrain,
     pub entities: Vec<EntityView>,
 }

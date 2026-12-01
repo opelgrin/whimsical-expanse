@@ -5,8 +5,14 @@ struct CameraUniform {
 
 struct BlockInfo {
     // Top-left pixel (inside padding) of the first frame of each seasonal
-    // variant: spring, summer, fall, winter.
+    // variant: spring, summer, autumn, winter.
     variants: array<vec2<u32>, 4>,
+};
+
+struct SeasonUniform {
+    // Variant index (0..3) per TileSeasonMode:
+    // [0] = north, [1] = south, [2] = fixed, [3] = unused.
+    mode_variants: vec4<u32>,
 };
 
 struct ChunkUniform {
@@ -19,6 +25,9 @@ var<uniform> camera: CameraUniform;
 
 @group(0) @binding(1)
 var<storage, read> blocks: array<BlockInfo>;
+
+@group(0) @binding(2)
+var<uniform> season: SeasonUniform;
 
 @group(1) @binding(0)
 var atlas_texture: texture_2d<f32>;
@@ -63,8 +72,9 @@ fn vs_main(
     let slot_row = f32((instance.tile_and_slot >> 24u) & 0xFFu);
 
     let block_index = instance.block_and_flags & 0xFFFFu;
-    // Variant 0 until M1 item 6 selects the seasonal variant per tile.
-    let block_origin = vec2<f32>(blocks[block_index].variants[0]);
+    let season_mode = (instance.block_and_flags >> 16u) & 0x3u;
+    let variant = season.mode_variants[season_mode];
+    let block_origin = vec2<f32>(blocks[block_index].variants[variant]);
     let tile_origin = block_origin + vec2<f32>(slot_col, slot_row) * CELL_SIZE;
 
     let world_pos = chunk.origin + vec2<f32>(local_x, local_y) + corner;

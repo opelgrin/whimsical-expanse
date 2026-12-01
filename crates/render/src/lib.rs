@@ -15,7 +15,8 @@ mod terrain_mesh;
 mod terrain_pipeline;
 
 pub use assets::{
-    AssetContent, AssetProblem, Assets, BlockId, GroundBlock, GroundRank, MissingAssets, PropSprite,
+    AssetContent, AssetProblem, Assets, BlockId, GroundBlock, GroundRank, MissingAssets,
+    PropSprite, SeasonalStyle, TileSeasonMode,
 };
 pub use camera::{Camera, CameraConfig, InvalidCameraConfig, ScreenPoint, Viewport, WorldPoint};
 pub use interpolation::Interpolation;

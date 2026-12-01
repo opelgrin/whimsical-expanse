@@ -9,11 +9,47 @@ use std::fmt;
 
 use expanse_assets::{Container, GroundIndex, Region, SEASONS, SpriteIndex};
 use expanse_core::asset::{GroundId, SpriteId};
+use expanse_core::grid::TilePos;
 use expanse_core::hash::FixedHashMap;
-use expanse_terrain::{BiomeTable, PropIndex, SpriteLayer};
+use expanse_core::time::Season;
+use expanse_terrain::{BiomeTable, Latitude, PropIndex, SpriteLayer, Terrain};
 
-/// The logical asset IDs that presentation needs beyond the biome table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How seasonal art variants respond to climate across latitudes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeasonalStyle {
+    /// Tiles whose seasonal swing (`summer - winter`) is below this threshold
+    /// in degrees Celsius keep [`fixed_variant`](Self::fixed_variant) all year.
+    pub evergreen_swing_threshold_celsius: f64,
+    /// The seasonal variant shown all year on low-swing tiles.
+    pub fixed_variant: Season,
+}
+
+/// How a tile selects its seasonal art variant from the calendar season.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TileSeasonMode {
+    /// Uses the calendar season as-is (equator and northern hemisphere).
+    North,
+    /// Uses the opposite season (southern hemisphere).
+    South,
+    /// Always uses one fixed variant (below the evergreen swing threshold).
+    Fixed(Season),
+}
+
+impl TileSeasonMode {
+    /// The variant to draw when the calendar is in `calendar_season`.
+    #[must_use]
+    pub const fn variant(self, calendar_season: Season) -> Season {
+        match self {
+            Self::North => calendar_season,
+            Self::South => calendar_season.opposite(),
+            Self::Fixed(season) => season,
+        }
+    }
+}
+
+/// The logical asset IDs and seasonal rules that presentation needs beyond
+/// the biome table.
+#[derive(Debug, Clone, PartialEq)]
 pub struct AssetContent {
     /// The grounds, from the lowest to the highest. Where two grounds meet,
     /// the edge is drawn on the higher one. Every biome's ground is listed.
@@ -22,6 +58,8 @@ pub struct AssetContent {
     ///
     /// The sprite of the wandering placeholder entity.
     pub wanderer_sprite: SpriteId,
+    /// How seasonal art variants are chosen from tile climate.
+    pub seasonal: SeasonalStyle,
 }
 
 /// A ground's place in the drawing order: higher grounds are drawn over lower
@@ -66,6 +104,7 @@ pub struct Assets {
     /// For each prop kind, its sprite and vertical draw layer.
     prop_sprites: Vec<PropSprite>,
     wanderer_sprite: SpriteIndex,
+    seasonal: SeasonalStyle,
 }
 
 impl Assets {
@@ -148,6 +187,10 @@ impl Assets {
             })
             .collect();
         let wanderer_sprite = sprite("the wanderer".to_owned(), &content.wanderer_sprite);
+        let threshold = content.seasonal.evergreen_swing_threshold_celsius;
+        if !threshold.is_finite() || threshold < 0.0 {
+            problems.push(AssetProblem::InvalidSeasonalThreshold);
+        }
 
         match wanderer_sprite {
             Some(wanderer_sprite) if problems.is_empty() => {
@@ -160,6 +203,7 @@ impl Assets {
                     pair_blocks,
                     prop_sprites,
                     wanderer_sprite,
+                    seasonal: content.seasonal,
                 })
             }
             _ => Err(MissingAssets { problems }),
@@ -224,6 +268,30 @@ impl Assets {
     pub const fn wanderer_sprite(&self) -> SpriteIndex {
         self.wanderer_sprite
     }
+
+    /// The seasonal variant rules supplied by content.
+    #[must_use]
+    pub const fn seasonal_style(&self) -> SeasonalStyle {
+        self.seasonal
+    }
+
+    /// How the tile at `pos` chooses its seasonal variant from the calendar
+    /// season, wrapping across the seam.
+    #[must_use]
+    pub fn tile_season_mode(&self, terrain: &Terrain, pos: TilePos) -> TileSeasonMode {
+        let Some(tile) = terrain.tile(pos) else {
+            return TileSeasonMode::North;
+        };
+        if tile.fields.temperature_swing_celsius() < self.seasonal.evergreen_swing_threshold_celsius
+        {
+            return TileSeasonMode::Fixed(self.seasonal.fixed_variant);
+        }
+        if terrain.row_latitude(pos.y).is_some_and(Latitude::is_south) {
+            TileSeasonMode::South
+        } else {
+            TileSeasonMode::North
+        }
+    }
 }
 
 fn resolve_ground_blocks(
@@ -274,7 +342,7 @@ fn ground_block_from_variants(atlas: u16, variants: &[Vec<Region>]) -> GroundBlo
     }
 }
 
-/// A logical ID that cannot be resolved.
+/// A logical ID that cannot be resolved, or invalid seasonal configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssetProblem {
     /// Content names a ground the container lacks.
@@ -285,6 +353,8 @@ pub enum AssetProblem {
     NotInDrawingOrder { biome: String, ground: GroundId },
     /// The drawing order lists a ground twice.
     RepeatedInDrawingOrder(GroundId),
+    /// The evergreen swing threshold is negative or not finite.
+    InvalidSeasonalThreshold,
 }
 
 impl fmt::Display for AssetProblem {
@@ -308,6 +378,12 @@ impl fmt::Display for AssetProblem {
             ),
             Self::RepeatedInDrawingOrder(ground) => {
                 write!(f, "the drawing order lists `{ground}` twice")
+            }
+            Self::InvalidSeasonalThreshold => {
+                write!(
+                    f,
+                    "evergreen swing threshold must be finite and non-negative"
+                )
             }
         }
     }
@@ -338,7 +414,10 @@ impl Error for MissingAssets {}
 #[cfg(test)]
 mod tests {
     use expanse_assets::{GroundEntry, PADDING, SpriteEntry};
-    use expanse_terrain::{BiomeDefinition, FieldRanges, MovementDefinition, PropKindDefinition};
+    use expanse_terrain::{
+        BiomeDefinition, BiomeIndex, CHUNK_SIZE, FieldRanges, Fields, Movement, MovementDefinition,
+        PropKindDefinition, Tile, VisionObstruction, temperature_from_celsius,
+    };
 
     use super::*;
 
@@ -398,6 +477,10 @@ mod tests {
         AssetContent {
             drawing_order: drawing_order.iter().map(|name| ground_id(name)).collect(),
             wanderer_sprite: sprite("walker"),
+            seasonal: SeasonalStyle {
+                evergreen_swing_threshold_celsius: 10.0,
+                fixed_variant: Season::Summer,
+            },
         }
     }
 
@@ -429,5 +512,86 @@ mod tests {
 
         let matching = table("grass", "walker");
         assert!(Assets::resolve(container(), &matching, &content(&["grass"])).is_ok());
+    }
+
+    /// Catches a seasonal mode that ignores the southern hemisphere, fails to
+    /// lock low-swing tiles to the fixed variant, or accepts invalid
+    /// thresholds.
+    #[test]
+    fn tile_season_mode_respects_hemisphere_and_evergreen_threshold() {
+        let matching = table("grass", "walker");
+        for bad in [-1.0, f64::NAN] {
+            let mut invalid = content(&["grass"]);
+            invalid.seasonal.evergreen_swing_threshold_celsius = bad;
+            let problems = Assets::resolve(container(), &matching, &invalid)
+                .expect_err("invalid threshold")
+                .problems;
+            assert_eq!(problems, vec![AssetProblem::InvalidSeasonalThreshold]);
+        }
+
+        let assets =
+            Assets::resolve(container(), &matching, &content(&["grass"])).expect("valid assets");
+        let high_swing = Fields {
+            elevation: 0,
+            winter_temperature: temperature_from_celsius(0.0),
+            summer_temperature: temperature_from_celsius(20.0),
+            moisture: 0,
+            vegetation: 0,
+        };
+        let low_swing = Fields {
+            elevation: 0,
+            winter_temperature: temperature_from_celsius(24.0),
+            summer_temperature: temperature_from_celsius(28.0),
+            moisture: 0,
+            vegetation: 0,
+        };
+        let mut latitudes = vec![
+            Latitude::from_degrees(30.0).expect("valid");
+            usize::try_from(CHUNK_SIZE).expect("fits")
+        ];
+        latitudes[1] = Latitude::EQUATOR;
+        latitudes[2] = Latitude::from_degrees(-30.0).expect("valid");
+        latitudes[3] = Latitude::from_degrees(-10.0).expect("valid");
+        let terrain = Terrain::new(1, 1, |pos| {
+            let fields = if pos.y == 3 { low_swing } else { high_swing };
+            Tile::new(
+                fields,
+                BiomeIndex(0),
+                Movement::CLEAR,
+                VisionObstruction::NONE,
+            )
+        })
+        .expect("valid terrain")
+        .with_row_latitudes(latitudes);
+
+        assert_eq!(
+            assets.tile_season_mode(&terrain, TilePos::new(0, 0)),
+            TileSeasonMode::North
+        );
+        assert_eq!(
+            assets.tile_season_mode(&terrain, TilePos::new(0, 1)),
+            TileSeasonMode::North
+        );
+        assert_eq!(
+            assets.tile_season_mode(&terrain, TilePos::new(0, 2)),
+            TileSeasonMode::South
+        );
+        // Row 3 is in the southern hemisphere, yet low swing keeps it fixed.
+        assert_eq!(
+            assets.tile_season_mode(&terrain, TilePos::new(0, 3)),
+            TileSeasonMode::Fixed(Season::Summer)
+        );
+        assert_eq!(
+            TileSeasonMode::North.variant(Season::Spring),
+            Season::Spring
+        );
+        assert_eq!(
+            TileSeasonMode::South.variant(Season::Spring),
+            Season::Autumn
+        );
+        assert_eq!(
+            TileSeasonMode::Fixed(Season::Summer).variant(Season::Winter),
+            Season::Summer
+        );
     }
 }

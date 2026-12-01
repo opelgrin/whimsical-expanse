@@ -7,7 +7,7 @@ use std::hash::BuildHasher;
 use expanse_core::grid::Grid;
 use expanse_core::hash::FixedBuildHasher;
 use expanse_core::rng::Rng;
-use expanse_core::time::Tick;
+use expanse_core::time::{Calendar, Tick};
 use expanse_terrain::Terrain;
 
 use crate::snapshot::{EntityId, EntityView, Snapshot};
@@ -23,6 +23,8 @@ pub struct WorldConfig {
     pub seed: u64,
     /// How many ticks the wanderer takes to move one tile.
     pub ticks_per_step: u64,
+    /// How simulation ticks map onto days and seasons.
+    pub calendar: Calendar,
 }
 
 /// Why a world could not be created.
@@ -106,6 +108,12 @@ impl World {
         self.tick
     }
 
+    /// The world's calendar.
+    #[must_use]
+    pub const fn calendar(&self) -> Calendar {
+        self.config.calendar
+    }
+
     /// Advances the world by one tick.
     pub fn advance(&mut self) {
         self.tick = self.tick.after(1);
@@ -128,6 +136,7 @@ impl World {
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             tick: self.tick,
+            date: self.config.calendar.date(self.tick),
             terrain: self.terrain.clone(),
             entities: vec![EntityView {
                 id: Self::WANDERER_ID,
@@ -144,6 +153,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use expanse_core::grid::TilePos;
+    use expanse_core::time::Season;
     use expanse_terrain::{BiomeIndex, Fields, Movement, Tile, VisionObstruction};
 
     use super::*;
@@ -152,6 +162,7 @@ mod tests {
         WorldConfig {
             seed,
             ticks_per_step: 5,
+            calendar: Calendar::new(100, 10, Season::Spring).expect("valid test calendar"),
         }
     }
 

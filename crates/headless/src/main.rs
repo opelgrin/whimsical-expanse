@@ -10,6 +10,7 @@ use std::process::ExitCode;
 
 use expanse_core::asset::{GroundId, SpriteId};
 use expanse_core::grid::TileOffset;
+use expanse_core::time::{Calendar, Season};
 use expanse_sim::{World, WorldConfig};
 use expanse_terrain::{
     BiomeDefinition, BiomePropDefinition, BiomeTable, FieldRanges, MovementDefinition,
@@ -42,6 +43,7 @@ fn main() -> ExitCode {
     let config = WorldConfig {
         seed: options.seed,
         ticks_per_step: TICKS_PER_STEP,
+        calendar: Calendar::new(36_000, 28, Season::Spring).expect("valid headless calendar"),
     };
     let mut world = World::new(config, surface).expect("the headless surface has open land");
     for _ in 0..options.ticks {

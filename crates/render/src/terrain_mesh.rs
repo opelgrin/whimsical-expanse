@@ -12,7 +12,12 @@ use expanse_assets::blob::{Neighbour, NeighbourMask, Slot, slot};
 use expanse_core::grid::TilePos;
 use expanse_terrain::{CHUNK_SIZE, ChunkPos, Terrain};
 
-use crate::assets::{Assets, BlockId, GroundRank};
+use crate::assets::{Assets, BlockId, GroundRank, TileSeasonMode};
+
+/// Encoded [`TileSeasonMode`] in bits `16..=17` of `block_and_flags`.
+pub(crate) const SEASON_MODE_NORTH: u32 = 0;
+pub(crate) const SEASON_MODE_SOUTH: u32 = 1;
+pub(crate) const SEASON_MODE_FIXED: u32 = 2;
 
 /// One textured tile-layer instance, positioned relative to its chunk's origin.
 #[repr(C)]
@@ -21,21 +26,32 @@ pub(crate) struct TerrainInstance {
     /// Packed bytes: `local_x | (local_y << 8) | (slot_col << 16) | (slot_row << 24)`.
     pub tile_and_slot: u32,
     /// Lower 16 bits: [`BlockId`] in the GPU block table.
-    /// Upper 16 bits: reserved (0 until item 6 adds per-tile seasonal mode).
+    /// Bits `16..=17`: seasonal mode (`0` = north, `1` = south, `2` = fixed).
     pub block_and_flags: u32,
 }
 
 impl TerrainInstance {
-    /// Packs a chunk-local tile coordinate, a blob slot, and a resolved block
-    /// into one GPU instance.
-    pub(crate) const fn new(local_x: u32, local_y: u32, tile_slot: Slot, block: BlockId) -> Self {
+    /// Packs a chunk-local tile coordinate, a blob slot, a resolved block, and
+    /// a tile seasonal mode into one GPU instance.
+    pub(crate) const fn new(
+        local_x: u32,
+        local_y: u32,
+        tile_slot: Slot,
+        block: BlockId,
+        season_mode: TileSeasonMode,
+    ) -> Self {
         let tile_and_slot = (local_x & 0xFF)
             | ((local_y & 0xFF) << 8)
             | ((tile_slot.column & 0xFF) << 16)
             | ((tile_slot.row & 0xFF) << 24);
+        let mode_bits = match season_mode {
+            TileSeasonMode::North => SEASON_MODE_NORTH,
+            TileSeasonMode::South => SEASON_MODE_SOUTH,
+            TileSeasonMode::Fixed(_) => SEASON_MODE_FIXED,
+        };
         Self {
             tile_and_slot,
-            block_and_flags: block.0 as u32,
+            block_and_flags: (block.0 as u32) | (mode_bits << 16),
         }
     }
 }
@@ -140,11 +156,12 @@ pub(crate) fn build_chunk_mesh(terrain: &Terrain, assets: &Assets, chunk: ChunkP
         for local_x in 0..CHUNK_SIZE {
             let pos = TilePos::new(origin.x + local_x, origin.y + local_y);
             tile_layers(terrain, assets, pos, &mut layers);
+            let mode = assets.tile_season_mode(terrain, pos);
             let lx = u32::try_from(local_x).expect("local chunk coordinate is non-negative");
             let ly = u32::try_from(local_y).expect("local chunk coordinate is non-negative");
             for (depth, layer) in layers.iter().enumerate() {
                 let atlas = assets.block(layer.block).atlas;
-                let instance = TerrainInstance::new(lx, ly, layer.slot, layer.block);
+                let instance = TerrainInstance::new(lx, ly, layer.slot, layer.block, mode);
                 by_depth[depth].push((atlas, instance));
             }
         }
@@ -189,12 +206,13 @@ mod tests {
         Container, GroundEntry, GroundIndex, GroundPairEntry, PADDING, Region, SpriteEntry,
     };
     use expanse_core::asset::{GroundId, SpriteId};
+    use expanse_core::time::Season;
     use expanse_terrain::{
-        BiomeDefinition, BiomeIndex, BiomeTable, FieldRanges, Fields, Movement, MovementDefinition,
-        Tile, VisionObstruction,
+        BiomeDefinition, BiomeIndex, BiomeTable, FieldRanges, Fields, Latitude, Movement,
+        MovementDefinition, Tile, VisionObstruction, temperature_from_celsius,
     };
 
-    use crate::assets::AssetContent;
+    use crate::assets::{AssetContent, SeasonalStyle};
 
     use super::*;
 
@@ -263,6 +281,10 @@ mod tests {
         let content = AssetContent {
             drawing_order: names.iter().map(|name| ground_id(name)).collect(),
             wanderer_sprite: sprite_id("walker"),
+            seasonal: SeasonalStyle {
+                evergreen_swing_threshold_celsius: 0.0,
+                fixed_variant: Season::Summer,
+            },
         };
         Assets::resolve(container, &table, &content).expect("assets resolve")
     }
@@ -514,5 +536,90 @@ mod tests {
             instance.block_and_flags == grass_block
                 && (slot_col != full_slot.column || slot_row != full_slot.row)
         }));
+    }
+
+    /// Catches chunk meshes that omit or swap the per-tile seasonal mode bits.
+    #[test]
+    fn chunk_mesh_encodes_tile_season_mode_in_block_flags() {
+        let names = ["grass"];
+        let region = Region {
+            atlas: 0,
+            x: PADDING,
+            y: PADDING,
+        };
+        let container = Container::new(
+            Vec::new(),
+            vec![GroundEntry::new(ground_id("grass"), vec![vec![region]])],
+            Vec::new(),
+            vec![SpriteEntry::new(
+                sprite_id("walker"),
+                [16, 16],
+                [0, 0],
+                vec![vec![region]],
+            )],
+        );
+        let table = BiomeTable::new(
+            vec![BiomeDefinition {
+                name: "grass".to_owned(),
+                ranges: FieldRanges::default(),
+                map_colour: [0, 0, 0],
+                ground: ground_id("grass"),
+                movement: MovementDefinition::CLEAR,
+                vision_obstruction: 0.0,
+                props: Vec::new(),
+            }],
+            Vec::new(),
+        )
+        .expect("valid table");
+        let content = AssetContent {
+            drawing_order: names.iter().map(|name| ground_id(name)).collect(),
+            wanderer_sprite: sprite_id("walker"),
+            seasonal: SeasonalStyle {
+                evergreen_swing_threshold_celsius: 10.0,
+                fixed_variant: Season::Summer,
+            },
+        };
+        let assets = Assets::resolve(container, &table, &content).expect("valid assets");
+
+        let high_swing = Fields {
+            elevation: 0,
+            winter_temperature: temperature_from_celsius(0.0),
+            summer_temperature: temperature_from_celsius(20.0),
+            moisture: 0,
+            vegetation: 0,
+        };
+        let low_swing = Fields {
+            elevation: 0,
+            winter_temperature: temperature_from_celsius(24.0),
+            summer_temperature: temperature_from_celsius(28.0),
+            moisture: 0,
+            vegetation: 0,
+        };
+        let mut latitudes = vec![
+            Latitude::from_degrees(25.0).expect("valid");
+            usize::try_from(CHUNK_SIZE).expect("fits")
+        ];
+        latitudes[1] = Latitude::from_degrees(-25.0).expect("valid");
+        latitudes[2] = Latitude::from_degrees(-5.0).expect("valid");
+        let terrain = Terrain::new(1, 1, |pos| {
+            let fields = if pos.y == 2 { low_swing } else { high_swing };
+            Tile::new(
+                fields,
+                BiomeIndex(0),
+                Movement::CLEAR,
+                VisionObstruction::NONE,
+            )
+        })
+        .expect("valid terrain")
+        .with_row_latitudes(latitudes);
+
+        let mesh = build_chunk_mesh(&terrain, &assets, ChunkPos { x: 0, y: 0 });
+        let mode_at_row = |row: usize| {
+            (mesh.instances[row * usize::try_from(CHUNK_SIZE).expect("fits")].block_and_flags >> 16)
+                & 0x3
+        };
+        assert_eq!(mode_at_row(0), SEASON_MODE_NORTH);
+        assert_eq!(mode_at_row(1), SEASON_MODE_SOUTH);
+        assert_eq!(mode_at_row(2), SEASON_MODE_FIXED);
     }
 }

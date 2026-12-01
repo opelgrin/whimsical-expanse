@@ -122,6 +122,7 @@ fn lerp(from: WorldPoint, to: WorldPoint, fraction: f32, width: f32) -> WorldPoi
 
 #[cfg(test)]
 mod tests {
+    use expanse_core::time::{Calendar, Season};
     use expanse_sim::EntityView;
     use expanse_terrain::{BiomeIndex, Fields, Movement, Terrain, Tile, VisionObstruction};
 
@@ -159,8 +160,10 @@ mod tests {
     }
 
     fn snapshot(tick: u64, entities: &[(EntityId, Motion)]) -> Snapshot {
+        let calendar = Calendar::new(100, 10, Season::Spring).expect("valid calendar");
         Snapshot {
             tick: Tick::new(tick),
+            date: calendar.date(Tick::new(tick)),
             terrain: terrain(),
             entities: entities
                 .iter()

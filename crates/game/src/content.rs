@@ -8,6 +8,8 @@
 
 use expanse_core::asset::{GroundId, SpriteId};
 use expanse_core::grid::TileOffset;
+use expanse_core::time::Season;
+use expanse_render::SeasonalStyle;
 use expanse_terrain::{
     BiomeDefinition, BiomePropDefinition, BiomeTable, FieldRanges, MovementDefinition,
     PropKindDefinition, SpriteLayer, Variation,
@@ -340,4 +342,13 @@ pub fn drawing_order() -> Vec<GroundId> {
 /// The sprite of the wandering placeholder entity.
 pub fn wanderer_sprite() -> SpriteId {
     SpriteId::new("wanderer").expect("a valid name")
+}
+
+/// How seasonal art variants respond to tile climate: keeps sea-level tropical
+/// biomes evergreen while the default 20°–60° band cycles through all seasons.
+pub const fn seasonal_style() -> SeasonalStyle {
+    SeasonalStyle {
+        evergreen_swing_threshold_celsius: 14.0,
+        fixed_variant: Season::Summer,
+    }
 }
