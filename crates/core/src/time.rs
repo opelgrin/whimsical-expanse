@@ -164,6 +164,9 @@ impl Error for InvalidCalendar {}
 pub struct Calendar {
     ticks_per_day: u64,
     days_per_season: u64,
+    /// Derived from `days_per_season` and [`Season::COUNT`] when the calendar
+    /// is created, which also checks that the ticks in a year fit in `u64`.
+    days_per_year: u64,
     start_season: Season,
 }
 
@@ -192,13 +195,14 @@ impl Calendar {
             return Err(InvalidCalendar::ZeroDaysPerSeason);
         }
         let seasons = u64::try_from(Season::COUNT).expect("4 fits in u64");
-        days_per_season
+        let days_per_year = days_per_season
             .checked_mul(seasons)
-            .and_then(|days| days.checked_mul(ticks_per_day))
+            .filter(|days| days.checked_mul(ticks_per_day).is_some())
             .ok_or(InvalidCalendar::YearOverflow)?;
         Ok(Self {
             ticks_per_day,
             days_per_season,
+            days_per_year,
             start_season,
         })
     }
@@ -218,7 +222,7 @@ impl Calendar {
     /// Days in a full four-season year.
     #[must_use]
     pub const fn days_per_year(self) -> u64 {
-        self.days_per_season * 4
+        self.days_per_year
     }
 
     /// Ticks in one season.
