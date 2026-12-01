@@ -21,6 +21,10 @@ calendar.
 `Winter`). South of the equator, a tile's local season is opposite to the
 calendar's.
 
+**Seasonless**: a tile whose seasonal swing is below a threshold set by the
+content. Its art shows one seasonal variant all year. Its local season and its
+temperature still follow the calendar.
+
 **Frame**: one image drawn. Frames and ticks are independent.
 
 ## Input

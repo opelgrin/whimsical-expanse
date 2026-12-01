@@ -344,11 +344,12 @@ pub fn wanderer_sprite() -> SpriteId {
     SpriteId::new("wanderer").expect("a valid name")
 }
 
-/// How seasonal art variants respond to tile climate: keeps sea-level tropical
-/// biomes evergreen while the default 20°–60° band cycles through all seasons.
+/// How seasonal art variants respond to tile climate: sea-level tropical tiles
+/// are seasonless and stay green all year, while the default 20°–60° band
+/// cycles through all seasons.
 pub const fn seasonal_style() -> SeasonalStyle {
     SeasonalStyle {
-        evergreen_swing_threshold_celsius: 14.0,
-        fixed_variant: Season::Summer,
+        seasonless_swing_threshold_celsius: 14.0,
+        seasonless_variant: Season::Summer,
     }
 }

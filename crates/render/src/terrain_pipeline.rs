@@ -7,7 +7,7 @@ use expanse_assets::SEASONS;
 use expanse_core::time::Season;
 use expanse_terrain::{CHUNK_SIZE, ChunkPos, Terrain};
 
-use crate::assets::{Assets, GroundBlock};
+use crate::assets::{Assets, GroundBlock, SeasonalStyle, TileSeasonMode};
 use crate::camera::VisibleTileRange;
 use crate::chunk_cache::ChunkCache;
 use crate::terrain_mesh::{AtlasBatch, TerrainInstance, build_chunk_mesh};
@@ -25,11 +25,25 @@ struct GpuBlockInfo {
     variants: [[u32; 2]; SEASONS],
 }
 
-/// Per-frame mapping from tile seasonal mode (`0..3`) to variant index (`0..4`).
+/// Per-frame mapping from each [`TileSeasonMode::code`] to the index of the
+/// variant that mode shows. The last slot is unused.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct SeasonUniform {
     mode_variants: [u32; 4],
+}
+
+impl SeasonUniform {
+    /// The mapping when the calendar is in `calendar_season`.
+    fn new(style: SeasonalStyle, calendar_season: Season) -> Self {
+        let mut mode_variants = [0; 4];
+        for mode in TileSeasonMode::ALL {
+            let slot = usize::try_from(mode.code()).expect("a mode code is in 0..3");
+            let variant = style.variant(mode, calendar_season).index();
+            mode_variants[slot] = u32::try_from(variant).expect("a season index is in 0..4");
+        }
+        Self { mode_variants }
+    }
 }
 
 impl From<GroundBlock> for GpuBlockInfo {
@@ -226,16 +240,7 @@ impl TerrainPipeline {
         if self.frame_bind_group.is_none() || self.atlas_bind_groups.is_empty() {
             return;
         }
-        let seasonal = assets.seasonal_style();
-        let season_uniform = SeasonUniform {
-            mode_variants: [
-                u32::try_from(calendar_season.index()).expect("season index fits in u32"),
-                u32::try_from(calendar_season.opposite().index())
-                    .expect("season index fits in u32"),
-                u32::try_from(seasonal.fixed_variant.index()).expect("season index fits in u32"),
-                0,
-            ],
-        };
+        let season_uniform = SeasonUniform::new(assets.seasonal_style(), calendar_season);
         queue.write_buffer(&self.season_buffer, 0, bytemuck::bytes_of(&season_uniform));
         self.cache.begin_frame(terrain.grid());
 

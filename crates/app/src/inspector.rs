@@ -3,7 +3,7 @@
 
 use expanse_core::grid::TilePos;
 use expanse_core::time::{Date, Season};
-use expanse_render::SeasonalStyle;
+use expanse_render::{SeasonalStyle, TileSeasonMode};
 use expanse_terrain::{
     BiomeIndex, ChunkPos, Fields, Latitude, Movement, PropCell, PropIndex, Terrain,
     VisionObstruction, season_at, temperature_at,
@@ -23,8 +23,9 @@ pub struct TileReport {
     /// The tile's current temperature in degrees Celsius, if the space has
     /// latitudes.
     pub temperature_celsius: Option<f64>,
-    /// Whether the tile's swing is below the evergreen visual threshold.
-    pub evergreen: bool,
+    /// Whether the tile is seasonless: its swing is below the threshold under
+    /// which its art shows one variant all year.
+    pub seasonless: bool,
     pub fields: Fields,
     pub biome: BiomeIndex,
     /// Effective movement on this tile (biome combined with any prop).
@@ -66,8 +67,7 @@ pub fn inspect(
     let latitude = terrain.row_latitude(tile.y);
     let season = latitude.map(|lat| season_at(lat, date.season()));
     let temperature_celsius = latitude.map(|lat| temperature_at(&held.fields, lat, date));
-    let evergreen =
-        held.fields.temperature_swing_celsius() < seasonal.evergreen_swing_threshold_celsius;
+    let seasonless = seasonal.mode(&held.fields, latitude) == TileSeasonMode::Seasonless;
     let prop = match held.prop() {
         PropCell::Empty => PropReport::None,
         PropCell::Anchor(kind) => PropReport::Anchor(kind),
@@ -86,7 +86,7 @@ pub fn inspect(
         latitude,
         season,
         temperature_celsius,
-        evergreen,
+        seasonless,
         fields: held.fields,
         biome: held.biome,
         movement: held.movement(),
@@ -115,8 +115,8 @@ mod tests {
 
     fn test_seasonal() -> SeasonalStyle {
         SeasonalStyle {
-            evergreen_swing_threshold_celsius: 10.0,
-            fixed_variant: Season::Summer,
+            seasonless_swing_threshold_celsius: 10.0,
+            seasonless_variant: Season::Summer,
         }
     }
 
@@ -177,9 +177,9 @@ mod tests {
 
     /// Catches an inspector that uses the calendar season without flipping
     /// south of the equator, reports wrong temperature, or ignores the
-    /// evergreen swing threshold.
+    /// seasonless swing threshold.
     #[test]
-    fn inspector_reports_local_season_temperature_and_evergreen_flag() {
+    fn inspector_reports_local_season_temperature_and_seasonless_flag() {
         let high_swing = Fields {
             elevation: 0,
             winter_temperature: temperature_from_celsius(-10.0),
@@ -219,7 +219,7 @@ mod tests {
 
         let north = inspect(&terrain, TilePos::new(0, 0), midsummer_north, seasonal).expect("tile");
         assert_eq!(north.season, Some(Season::Summer));
-        assert!(!north.evergreen);
+        assert!(!north.seasonless);
         assert!(
             (north.temperature_celsius.expect("has temp") - 20.0).abs() < 0.05,
             "north midsummer: {:?}",
@@ -228,7 +228,7 @@ mod tests {
 
         let south = inspect(&terrain, TilePos::new(0, 1), midsummer_north, seasonal).expect("tile");
         assert_eq!(south.season, Some(Season::Winter));
-        assert!(!south.evergreen);
+        assert!(!south.seasonless);
         assert!(
             (south.temperature_celsius.expect("has temp") + 10.0).abs() < 0.05,
             "south midwinter: {:?}",
@@ -238,6 +238,6 @@ mod tests {
         let tropics =
             inspect(&terrain, TilePos::new(0, 2), midsummer_north, seasonal).expect("tile");
         assert_eq!(tropics.season, Some(Season::Winter));
-        assert!(tropics.evergreen);
+        assert!(tropics.seasonless);
     }
 }

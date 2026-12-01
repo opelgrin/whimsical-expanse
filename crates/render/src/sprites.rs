@@ -124,9 +124,7 @@ impl SpriteScene {
                 reason = "visible entity tile coordinates fit within i32"
             )]
             let anchor = TilePos::new(position.x.floor() as i32, position.y.floor() as i32);
-            let variant = assets
-                .tile_season_mode(terrain, anchor)
-                .variant(calendar_season);
+            let variant = assets.tile_variant(terrain, anchor, calendar_season);
             for x in repeats(position.x, width, range) {
                 self.entries.push(SortableSprite {
                     layer: SpriteLayer::Standing,
@@ -171,9 +169,7 @@ impl SpriteScene {
                 };
                 let resolved = assets.prop_sprite(kind);
                 let height_px = container.sprite(resolved.sprite).size()[1];
-                let variant = assets
-                    .tile_season_mode(terrain, pos)
-                    .variant(calendar_season);
+                let variant = assets.tile_variant(terrain, pos, calendar_season);
                 #[expect(
                     clippy::cast_precision_loss,
                     reason = "visible tile coordinates fit within f32"
@@ -421,8 +417,8 @@ mod tests {
             drawing_order: vec![ground_id("grass")],
             wanderer_sprite: sprite_id("walker"),
             seasonal: SeasonalStyle {
-                evergreen_swing_threshold_celsius: 10.0,
-                fixed_variant: Season::Summer,
+                seasonless_swing_threshold_celsius: 10.0,
+                seasonless_variant: Season::Summer,
             },
         };
         let assets = Assets::resolve(container, &table, &content).expect("assets resolve");
@@ -845,8 +841,8 @@ mod tests {
             drawing_order: vec![ground_id("grass")],
             wanderer_sprite: sprite_id("walker"),
             seasonal: SeasonalStyle {
-                evergreen_swing_threshold_celsius: 10.0,
-                fixed_variant: Season::Summer,
+                seasonless_swing_threshold_celsius: 10.0,
+                seasonless_variant: Season::Summer,
             },
         };
         let assets = Assets::resolve(container, &table, &content).expect("valid assets");
@@ -854,10 +850,10 @@ mod tests {
     }
 
     /// Catches sprites that ignore seasonal variants, invert the wrong
-    /// hemisphere, or vary on low-swing evergreen tiles; and verifies
+    /// hemisphere, or vary on low-swing seasonless tiles; and verifies
     /// single-variant sprites never change across seasons.
     #[test]
-    fn seasonal_sprites_follow_hemisphere_and_evergreen_threshold() {
+    fn seasonal_sprites_follow_hemisphere_and_seasonless_threshold() {
         let (assets, tree_variants, rock_region) = seasonal_test_assets();
 
         let high_swing = Fields {
@@ -909,7 +905,7 @@ mod tests {
         // In calendar Spring:
         // - row 0 (north) -> Spring (index 0)
         // - row 1 (south) -> Autumn (index 2)
-        // - row 2 (evergreen) -> Summer (index 1)
+        // - row 2 (seasonless) -> Summer (index 1)
         // - row 3 (single-variant rock) -> its only variant
         let scene = draw(
             &assets,

@@ -25,8 +25,8 @@ pub(super) fn show(ui: &mut egui::Ui, inspected: Option<&TileReport>, table: &Bi
                 row("Latitude", format_latitude(latitude.degrees()));
             }
             if let Some(season) = report.season {
-                let text = if report.evergreen {
-                    format!("{season} (evergreen)")
+                let text = if report.seasonless {
+                    format!("{season} (seasonless)")
                 } else {
                     season.to_string()
                 };

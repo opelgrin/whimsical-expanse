@@ -10,7 +10,7 @@ Rewrite it, never append. The pull request that finishes a work item updates it.
 - **Last:** item 6, calendar and seasons: `Season`, `Calendar`, and `Date` in
   `core`, replacing `TimeOfYear`; seasonal terrain shader lookup and sprite
   variant selection respecting southern-hemisphere inversion and the content
-  evergreen swing threshold; date, local season, temperature, and fast-forward
+  seasonless swing threshold; date, local season, temperature, and fast-forward
   controls in the debug overlay; `--ticks-per-day`, `--days-per-season`, and
   `--season` CLI flags; and unified `Autumn` naming.
 - **Next:** item 7, the real pack, locally.

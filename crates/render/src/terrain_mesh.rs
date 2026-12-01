@@ -14,11 +14,6 @@ use expanse_terrain::{CHUNK_SIZE, ChunkPos, Terrain};
 
 use crate::assets::{Assets, BlockId, GroundRank, TileSeasonMode};
 
-/// Encoded [`TileSeasonMode`] in bits `16..=17` of `block_and_flags`.
-pub(crate) const SEASON_MODE_NORTH: u32 = 0;
-pub(crate) const SEASON_MODE_SOUTH: u32 = 1;
-pub(crate) const SEASON_MODE_FIXED: u32 = 2;
-
 /// One textured tile-layer instance, positioned relative to its chunk's origin.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Pod, Zeroable)]
@@ -26,7 +21,7 @@ pub(crate) struct TerrainInstance {
     /// Packed bytes: `local_x | (local_y << 8) | (slot_col << 16) | (slot_row << 24)`.
     pub tile_and_slot: u32,
     /// Lower 16 bits: [`BlockId`] in the GPU block table.
-    /// Bits `16..=17`: seasonal mode (`0` = north, `1` = south, `2` = fixed).
+    /// Bits `16..=17`: the tile's [`TileSeasonMode::code`].
     pub block_and_flags: u32,
 }
 
@@ -44,14 +39,9 @@ impl TerrainInstance {
             | ((local_y & 0xFF) << 8)
             | ((tile_slot.column & 0xFF) << 16)
             | ((tile_slot.row & 0xFF) << 24);
-        let mode_bits = match season_mode {
-            TileSeasonMode::North => SEASON_MODE_NORTH,
-            TileSeasonMode::South => SEASON_MODE_SOUTH,
-            TileSeasonMode::Fixed(_) => SEASON_MODE_FIXED,
-        };
         Self {
             tile_and_slot,
-            block_and_flags: (block.0 as u32) | (mode_bits << 16),
+            block_and_flags: (block.0 as u32) | (season_mode.code() << 16),
         }
     }
 }
@@ -282,8 +272,8 @@ mod tests {
             drawing_order: names.iter().map(|name| ground_id(name)).collect(),
             wanderer_sprite: sprite_id("walker"),
             seasonal: SeasonalStyle {
-                evergreen_swing_threshold_celsius: 0.0,
-                fixed_variant: Season::Summer,
+                seasonless_swing_threshold_celsius: 0.0,
+                seasonless_variant: Season::Summer,
             },
         };
         Assets::resolve(container, &table, &content).expect("assets resolve")
@@ -575,8 +565,8 @@ mod tests {
             drawing_order: names.iter().map(|name| ground_id(name)).collect(),
             wanderer_sprite: sprite_id("walker"),
             seasonal: SeasonalStyle {
-                evergreen_swing_threshold_celsius: 10.0,
-                fixed_variant: Season::Summer,
+                seasonless_swing_threshold_celsius: 10.0,
+                seasonless_variant: Season::Summer,
             },
         };
         let assets = Assets::resolve(container, &table, &content).expect("valid assets");
@@ -618,8 +608,8 @@ mod tests {
             (mesh.instances[row * usize::try_from(CHUNK_SIZE).expect("fits")].block_and_flags >> 16)
                 & 0x3
         };
-        assert_eq!(mode_at_row(0), SEASON_MODE_NORTH);
-        assert_eq!(mode_at_row(1), SEASON_MODE_SOUTH);
-        assert_eq!(mode_at_row(2), SEASON_MODE_FIXED);
+        assert_eq!(mode_at_row(0), TileSeasonMode::North.code());
+        assert_eq!(mode_at_row(1), TileSeasonMode::South.code());
+        assert_eq!(mode_at_row(2), TileSeasonMode::Seasonless.code());
     }
 }

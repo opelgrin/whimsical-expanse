@@ -10,8 +10,8 @@ struct BlockInfo {
 };
 
 struct SeasonUniform {
-    // Variant index (0..3) per TileSeasonMode:
-    // [0] = north, [1] = south, [2] = fixed, [3] = unused.
+    // The variant index (0..3) for each tile season mode, indexed by the
+    // mode's code (`TileSeasonMode::code`). The last slot is unused.
     mode_variants: vec4<u32>,
 };
 
