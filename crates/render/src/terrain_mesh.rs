@@ -214,9 +214,22 @@ mod tests {
         SpriteId::new(name).expect("valid sprite name")
     }
 
-    /// Four grounds in drawing order: `deep < shallow < sand < grass`, with an
-    /// optional list of pair overrides.
+    /// [`assets_with`] with a seasonless threshold of 0 °C: no tile is
+    /// seasonless, so a tile without a latitude has mode code 0 and its
+    /// `block_and_flags` is its block alone.
     fn assets_with_pairs(pairs: &[(&str, &str)]) -> Assets {
+        assets_with(
+            pairs,
+            SeasonalStyle {
+                seasonless_swing_threshold_celsius: 0.0,
+                seasonless_variant: Season::Summer,
+            },
+        )
+    }
+
+    /// Four grounds in drawing order: `deep < shallow < sand < grass`, with an
+    /// optional list of pair overrides, and the seasonal style `seasonal`.
+    fn assets_with(pairs: &[(&str, &str)], seasonal: SeasonalStyle) -> Assets {
         let names = ["deep", "shallow", "sand", "grass"];
         let region = Region {
             atlas: 0,
@@ -271,10 +284,7 @@ mod tests {
         let content = AssetContent {
             drawing_order: names.iter().map(|name| ground_id(name)).collect(),
             wanderer_sprite: sprite_id("walker"),
-            seasonal: SeasonalStyle {
-                seasonless_swing_threshold_celsius: 0.0,
-                seasonless_variant: Season::Summer,
-            },
+            seasonal,
         };
         Assets::resolve(container, &table, &content).expect("assets resolve")
     }
@@ -531,45 +541,13 @@ mod tests {
     /// Catches chunk meshes that omit or swap the per-tile seasonal mode bits.
     #[test]
     fn chunk_mesh_encodes_tile_season_mode_in_block_flags() {
-        let names = ["grass"];
-        let region = Region {
-            atlas: 0,
-            x: PADDING,
-            y: PADDING,
-        };
-        let container = Container::new(
-            Vec::new(),
-            vec![GroundEntry::new(ground_id("grass"), vec![vec![region]])],
-            Vec::new(),
-            vec![SpriteEntry::new(
-                sprite_id("walker"),
-                [16, 16],
-                [0, 0],
-                vec![vec![region]],
-            )],
-        );
-        let table = BiomeTable::new(
-            vec![BiomeDefinition {
-                name: "grass".to_owned(),
-                ranges: FieldRanges::default(),
-                map_colour: [0, 0, 0],
-                ground: ground_id("grass"),
-                movement: MovementDefinition::CLEAR,
-                vision_obstruction: 0.0,
-                props: Vec::new(),
-            }],
-            Vec::new(),
-        )
-        .expect("valid table");
-        let content = AssetContent {
-            drawing_order: names.iter().map(|name| ground_id(name)).collect(),
-            wanderer_sprite: sprite_id("walker"),
-            seasonal: SeasonalStyle {
+        let assets = assets_with(
+            &[],
+            SeasonalStyle {
                 seasonless_swing_threshold_celsius: 10.0,
                 seasonless_variant: Season::Summer,
             },
-        };
-        let assets = Assets::resolve(container, &table, &content).expect("valid assets");
+        );
 
         let high_swing = Fields {
             elevation: 0,

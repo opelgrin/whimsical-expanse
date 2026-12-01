@@ -453,8 +453,8 @@ impl Error for MissingAssets {}
 mod tests {
     use expanse_assets::{GroundEntry, PADDING, SpriteEntry};
     use expanse_terrain::{
-        BiomeDefinition, BiomeIndex, CHUNK_SIZE, FieldRanges, Fields, Movement, MovementDefinition,
-        PropKindDefinition, Tile, VisionObstruction, temperature_from_celsius,
+        BiomeDefinition, FieldRanges, MovementDefinition, PropKindDefinition,
+        temperature_from_celsius,
     };
 
     use super::*;
@@ -552,11 +552,10 @@ mod tests {
         assert!(Assets::resolve(container(), &matching, &content(&["grass"])).is_ok());
     }
 
-    /// Catches a seasonal mode that ignores the southern hemisphere, fails to
-    /// lock low-swing tiles to the seasonless variant, or accepts invalid
-    /// thresholds.
+    /// Catches a negative or NaN seasonless threshold reaching the renderer,
+    /// where every comparison against it would silently fail.
     #[test]
-    fn tile_season_mode_respects_hemisphere_and_seasonless_threshold() {
+    fn invalid_seasonless_thresholds_are_reported() {
         let matching = table("grass", "walker");
         for bad in [-1.0, f64::NAN] {
             let mut invalid = content(&["grass"]);
@@ -566,60 +565,39 @@ mod tests {
                 .problems;
             assert_eq!(problems, vec![AssetProblem::InvalidSeasonalThreshold]);
         }
+    }
 
-        let assets =
-            Assets::resolve(container(), &matching, &content(&["grass"])).expect("valid assets");
-        let high_swing = Fields {
+    /// Catches a seasonal mode that ignores the southern hemisphere, inverts
+    /// the equator or a space without latitudes, or fails to lock low-swing
+    /// tiles to the seasonless variant; and a variant that does not follow
+    /// its mode.
+    #[test]
+    fn seasonal_mode_follows_hemisphere_and_swing() {
+        let style = content(&["grass"]).seasonal;
+        let swing = |winter: f64, summer: f64| Fields {
             elevation: 0,
-            winter_temperature: temperature_from_celsius(0.0),
-            summer_temperature: temperature_from_celsius(20.0),
+            winter_temperature: temperature_from_celsius(winter),
+            summer_temperature: temperature_from_celsius(summer),
             moisture: 0,
             vegetation: 0,
         };
-        let low_swing = Fields {
-            elevation: 0,
-            winter_temperature: temperature_from_celsius(24.0),
-            summer_temperature: temperature_from_celsius(28.0),
-            moisture: 0,
-            vegetation: 0,
-        };
-        let mut latitudes = vec![
-            Latitude::from_degrees(30.0).expect("valid");
-            usize::try_from(CHUNK_SIZE).expect("fits")
-        ];
-        latitudes[1] = Latitude::EQUATOR;
-        latitudes[2] = Latitude::from_degrees(-30.0).expect("valid");
-        latitudes[3] = Latitude::from_degrees(-10.0).expect("valid");
-        let terrain = Terrain::new(1, 1, |pos| {
-            let fields = if pos.y == 3 { low_swing } else { high_swing };
-            Tile::new(
-                fields,
-                BiomeIndex(0),
-                Movement::CLEAR,
-                VisionObstruction::NONE,
-            )
-        })
-        .expect("valid terrain")
-        .with_row_latitudes(latitudes);
+        let latitude = |degrees: f64| Some(Latitude::from_degrees(degrees).expect("valid"));
+        let high = swing(0.0, 20.0);
+        let low = swing(24.0, 28.0);
 
+        assert_eq!(style.mode(&high, latitude(30.0)), TileSeasonMode::North);
         assert_eq!(
-            assets.tile_season_mode(&terrain, TilePos::new(0, 0)),
+            style.mode(&high, Some(Latitude::EQUATOR)),
             TileSeasonMode::North
         );
+        assert_eq!(style.mode(&high, None), TileSeasonMode::North);
+        assert_eq!(style.mode(&high, latitude(-30.0)), TileSeasonMode::South);
+        // South of the equator, yet low swing keeps it seasonless.
         assert_eq!(
-            assets.tile_season_mode(&terrain, TilePos::new(0, 1)),
-            TileSeasonMode::North
-        );
-        assert_eq!(
-            assets.tile_season_mode(&terrain, TilePos::new(0, 2)),
-            TileSeasonMode::South
-        );
-        // Row 3 is in the southern hemisphere, yet low swing keeps it seasonless.
-        assert_eq!(
-            assets.tile_season_mode(&terrain, TilePos::new(0, 3)),
+            style.mode(&low, latitude(-10.0)),
             TileSeasonMode::Seasonless
         );
-        let style = assets.seasonal_style();
+
         assert_eq!(
             style.variant(TileSeasonMode::North, Season::Spring),
             Season::Spring
@@ -630,7 +608,7 @@ mod tests {
         );
         assert_eq!(
             style.variant(TileSeasonMode::Seasonless, Season::Winter),
-            Season::Summer
+            style.seasonless_variant
         );
     }
 }

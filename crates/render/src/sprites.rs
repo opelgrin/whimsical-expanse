@@ -316,6 +316,31 @@ mod tests {
         y: 20,
     };
 
+    /// Where the four variants of the 1×1 `seasonal` standing prop sprite sit,
+    /// in calendar order: spring, summer, autumn, winter.
+    const SEASONAL: [Region; 4] = [
+        Region {
+            atlas: 0,
+            x: 280,
+            y: 20,
+        },
+        Region {
+            atlas: 0,
+            x: 300,
+            y: 20,
+        },
+        Region {
+            atlas: 0,
+            x: 320,
+            y: 20,
+        },
+        Region {
+            atlas: 0,
+            x: 340,
+            y: 20,
+        },
+    ];
+
     /// Where the 1×1 `walker` entity sprite sits, on the atlas page passed to
     /// [`build_assets`].
     const WALKER_X: u32 = 100;
@@ -328,11 +353,9 @@ mod tests {
         SpriteId::new(name).expect("valid sprite name")
     }
 
-    /// Builds a biome table with three prop kinds: `tall` (index 0, standing,
-    /// covering `footprint` beside its anchor), `flat` (index 1, ground layer,
-    /// single tile), and `short` (index 2, standing, single tile), and resolved
-    /// assets whose `walker` entity sprite is on atlas page `walker_atlas`.
-    fn build_assets(footprint: &[(i32, i32)], walker_atlas: u16) -> (BiomeTable, Assets) {
+    /// The art of [`build_assets`]: the `grass` ground, the four prop sprites,
+    /// and the `walker` entity sprite on atlas page `walker_atlas`.
+    fn sprite_container(walker_atlas: u16) -> Container {
         let ground_region = Region {
             atlas: 0,
             x: PADDING,
@@ -343,7 +366,7 @@ mod tests {
             x: WALKER_X,
             y: TALL.y,
         };
-        let container = Container::new(
+        Container::new(
             Vec::new(),
             vec![GroundEntry::new(
                 ground_id("grass"),
@@ -365,13 +388,30 @@ mod tests {
                     vec![vec![SHORT]],
                 ),
                 SpriteEntry::new(
+                    sprite_id("seasonal"),
+                    [TILE_SIZE, TILE_SIZE],
+                    [0, 0],
+                    SEASONAL.map(|region| vec![region]).to_vec(),
+                ),
+                SpriteEntry::new(
                     sprite_id("walker"),
                     [TILE_SIZE, TILE_SIZE],
                     [0, 0],
                     vec![vec![walker]],
                 ),
             ],
-        );
+        )
+    }
+
+    /// Builds a biome table with four prop kinds: `tall` (index 0, standing,
+    /// covering `footprint` beside its anchor), `flat` (index 1, ground layer,
+    /// single tile), `short` (index 2, standing, single tile) and `seasonal`
+    /// (index 3, standing, single tile, the only one with seasonal variants),
+    /// and resolved assets whose `walker` entity sprite is on atlas page
+    /// `walker_atlas`. Tiles whose swing is below 10 °C are seasonless and show
+    /// the summer variant.
+    fn build_assets(footprint: &[(i32, i32)], walker_atlas: u16) -> (BiomeTable, Assets) {
+        let container = sprite_container(walker_atlas);
         let table = BiomeTable::new(
             vec![BiomeDefinition {
                 name: "plain".to_owned(),
@@ -408,6 +448,14 @@ mod tests {
                     movement: MovementDefinition::Passable(0.5),
                     vision_obstruction: 0.4,
                     sprite: sprite_id("short"),
+                    layer: SpriteLayer::Standing,
+                },
+                PropKindDefinition {
+                    name: "seasonal".to_owned(),
+                    footprint: Vec::new(),
+                    movement: MovementDefinition::Impassable,
+                    vision_obstruction: 1.0,
+                    sprite: sprite_id("seasonal"),
                     layer: SpriteLayer::Standing,
                 },
             ],
@@ -757,104 +805,12 @@ mod tests {
         }
     }
 
-    fn seasonal_test_assets() -> (Assets, Vec<Vec<Region>>, Region) {
-        let ground_region = Region {
-            atlas: 0,
-            x: PADDING,
-            y: PADDING,
-        };
-        let tree_variants: Vec<Vec<Region>> = Season::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, _)| {
-                vec![Region {
-                    atlas: 0,
-                    x: 100 + u32::try_from(i).expect("small") * 20,
-                    y: 40,
-                }]
-            })
-            .collect();
-        let rock_region = Region {
-            atlas: 0,
-            x: 200,
-            y: 40,
-        };
-        let container = Container::new(
-            Vec::new(),
-            vec![GroundEntry::new(
-                ground_id("grass"),
-                vec![vec![ground_region]],
-            )],
-            Vec::new(),
-            vec![
-                SpriteEntry::new(
-                    sprite_id("tree"),
-                    [TILE_SIZE, TILE_SIZE],
-                    [0, 0],
-                    tree_variants.clone(),
-                ),
-                SpriteEntry::new(
-                    sprite_id("rock"),
-                    [TILE_SIZE, TILE_SIZE],
-                    [0, 0],
-                    vec![vec![rock_region]],
-                ),
-                SpriteEntry::new(
-                    sprite_id("walker"),
-                    [TILE_SIZE, TILE_SIZE],
-                    [0, 0],
-                    vec![vec![ground_region]],
-                ),
-            ],
-        );
-        let table = BiomeTable::new(
-            vec![BiomeDefinition {
-                name: "plain".to_owned(),
-                ranges: FieldRanges::default(),
-                map_colour: [0, 0, 0],
-                ground: ground_id("grass"),
-                movement: MovementDefinition::CLEAR,
-                vision_obstruction: 0.0,
-                props: Vec::new(),
-            }],
-            vec![
-                PropKindDefinition {
-                    name: "tree".to_owned(),
-                    footprint: Vec::new(),
-                    movement: MovementDefinition::Impassable,
-                    vision_obstruction: 1.0,
-                    sprite: sprite_id("tree"),
-                    layer: SpriteLayer::Standing,
-                },
-                PropKindDefinition {
-                    name: "rock".to_owned(),
-                    footprint: Vec::new(),
-                    movement: MovementDefinition::Impassable,
-                    vision_obstruction: 0.0,
-                    sprite: sprite_id("rock"),
-                    layer: SpriteLayer::Standing,
-                },
-            ],
-        )
-        .expect("valid table");
-        let content = AssetContent {
-            drawing_order: vec![ground_id("grass")],
-            wanderer_sprite: sprite_id("walker"),
-            seasonal: SeasonalStyle {
-                seasonless_swing_threshold_celsius: 10.0,
-                seasonless_variant: Season::Summer,
-            },
-        };
-        let assets = Assets::resolve(container, &table, &content).expect("valid assets");
-        (assets, tree_variants, rock_region)
-    }
-
     /// Catches sprites that ignore seasonal variants, invert the wrong
     /// hemisphere, or vary on low-swing seasonless tiles; and verifies
     /// single-variant sprites never change across seasons.
     #[test]
     fn seasonal_sprites_follow_hemisphere_and_seasonless_threshold() {
-        let (assets, tree_variants, rock_region) = seasonal_test_assets();
+        let (_, assets) = build_assets(&[], 0);
 
         let high_swing = Fields {
             elevation: 0,
@@ -888,9 +844,9 @@ mod tests {
         .expect("valid terrain")
         .with_row_latitudes(latitudes);
 
-        // Row 0 (north), row 1 (south), row 2 (south but low swing -> fixed Summer),
-        // and row 3 (north, single-variant rock).
-        for (y, prop_index) in [(0, 0), (1, 0), (2, 0), (3, 1)] {
+        // `seasonal` on row 0 (north), row 1 (south) and row 2 (south but low
+        // swing, so seasonless), and the single-variant `short` on row 3.
+        for (y, prop_index) in [(0, 3), (1, 3), (2, 3), (3, 2)] {
             terrain
                 .place_prop(
                     TilePos::new(10, y),
@@ -906,7 +862,7 @@ mod tests {
         // - row 0 (north) -> Spring (index 0)
         // - row 1 (south) -> Autumn (index 2)
         // - row 2 (seasonless) -> Summer (index 1)
-        // - row 3 (single-variant rock) -> its only variant
+        // - row 3 (single-variant short) -> its only variant
         let scene = draw(
             &assets,
             &snapshot_in(&terrain, &[], Season::Spring),
@@ -918,10 +874,10 @@ mod tests {
             reason = "small integer coordinates fit in f32"
         )]
         let expected: Vec<[f32; 2]> = [
-            tree_variants[Season::Spring.index()][0],
-            tree_variants[Season::Autumn.index()][0],
-            tree_variants[Season::Summer.index()][0],
-            rock_region,
+            SEASONAL[Season::Spring.index()],
+            SEASONAL[Season::Autumn.index()],
+            SEASONAL[Season::Summer.index()],
+            SHORT,
         ]
         .into_iter()
         .map(|r| [r.x as f32, r.y as f32])
