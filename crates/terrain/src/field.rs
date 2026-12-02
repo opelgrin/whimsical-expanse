@@ -36,6 +36,13 @@ impl Fields {
             Field::Vegetation => self.vegetation,
         }
     }
+
+    /// The seasonal temperature swing (`summer - winter`), in degrees Celsius.
+    #[must_use]
+    pub fn temperature_swing_celsius(&self) -> f64 {
+        Field::SummerTemperature.to_unit(self.summer_temperature)
+            - Field::WinterTemperature.to_unit(self.winter_temperature)
+    }
 }
 
 /// The lowest elevation of a land tile: tiles below it are under water. In

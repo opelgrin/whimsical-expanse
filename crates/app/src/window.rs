@@ -28,7 +28,7 @@ use crate::overlay::{
     AssetReading, DebugOverlay, GenerationSettings, OverlayRequest, OverlayStatus,
 };
 use crate::pacer::{Speed, TickPacer};
-use crate::simulation_thread::SimulationHandle;
+use crate::simulation_thread::{RunState, SimulationHandle};
 
 /// Configuration for opening the game window and running the simulation.
 pub struct AppConfig {
@@ -252,6 +252,11 @@ impl App {
                     simulation.step();
                 }
             }
+            OverlayRequest::FastForwardTo(target) => {
+                if let Some(simulation) = &self.simulation {
+                    simulation.fast_forward_to(target);
+                }
+            }
             OverlayRequest::SetDisplay(display) => self.display = display,
             OverlayRequest::Regenerate(settings) => self.regenerate(*settings),
         }
@@ -353,17 +358,32 @@ impl App {
             return;
         }
         let snapshots = simulation.latest_snapshots();
+        let run = simulation.run_state();
+        if let RunState::AtSpeed(speed) = run {
+            // Adopts the pause that ends a fast-forward. Otherwise the speed is
+            // the one this window last selected.
+            self.speed.select(speed);
+        }
         let inspected = self
             .input
             .cursor()
             .and_then(|cursor| self.camera.tile_at(cursor, viewport))
-            .and_then(|tile| inspect(&snapshots.current.terrain, tile));
+            .and_then(|tile| {
+                inspect(
+                    &snapshots.current.terrain,
+                    tile,
+                    snapshots.current.date,
+                    self.assets.seasonal_style(),
+                )
+            });
         let overlay_frame = graphics.overlay.run(
             &graphics.window,
             dt,
             OverlayStatus {
                 tick: snapshots.current.tick,
-                speed: self.speed.current,
+                date: snapshots.current.date,
+                calendar: self.genesis.world.calendar,
+                run,
                 display: self.display,
                 inspected: inspected.as_ref(),
                 biome_table: &self.genesis.biome_table,
@@ -594,6 +614,7 @@ fn now() -> Instant {
 
 #[cfg(test)]
 mod tests {
+    use expanse_core::time::{Calendar, Season};
     use expanse_sim::WorldConfig;
     use expanse_terrain::{
         BiomeIndex, CHUNK_SIZE, Fields, Movement, Terrain, Tile, VisionObstruction,
@@ -646,6 +667,7 @@ mod tests {
         let config = WorldConfig {
             seed: 1,
             ticks_per_step: 2,
+            calendar: Calendar::new(100, 10, Season::Spring).expect("valid calendar"),
         };
         let world = World::new(config, surface).expect("valid world");
         let start = world.snapshot().entities[0].motion.from;

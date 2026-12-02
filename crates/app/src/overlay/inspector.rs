@@ -24,6 +24,17 @@ pub(super) fn show(ui: &mut egui::Ui, inspected: Option<&TileReport>, table: &Bi
             if let Some(latitude) = report.latitude {
                 row("Latitude", format_latitude(latitude.degrees()));
             }
+            if let Some(season) = report.season {
+                let text = if report.seasonless {
+                    format!("{season} (seasonless)")
+                } else {
+                    season.to_string()
+                };
+                row("Season", text);
+            }
+            if let Some(temperature) = report.temperature_celsius {
+                row("Temperature", format!("{temperature:.1} °C"));
+            }
             row("Biome", table.biome(report.biome).name().to_owned());
             for field in Field::ALL {
                 let value = field.to_unit(report.fields.get(field));

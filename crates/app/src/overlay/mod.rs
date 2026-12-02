@@ -13,7 +13,7 @@ mod view;
 use std::time::Duration;
 
 use egui::{Align2, ClippedPrimitive, TexturesDelta, ViewportId};
-use expanse_core::time::Tick;
+use expanse_core::time::{Calendar, Date, Tick};
 use expanse_render::{TerrainDisplay, UiFrame};
 use expanse_terrain::BiomeTable;
 use winit::event::WindowEvent;
@@ -24,6 +24,7 @@ pub use generation::GenerationSettings;
 
 use crate::inspector::TileReport;
 use crate::pacer::Speed;
+use crate::simulation_thread::RunState;
 
 /// The weight of the newest frame in the averaged frame time. Small enough
 /// that the displayed rate is readable, large enough to follow a change
@@ -35,8 +36,12 @@ const FRAME_TIME_SMOOTHING: f32 = 0.05;
 pub struct OverlayStatus<'a> {
     /// The tick of the most recent snapshot.
     pub tick: Tick,
-    /// The selected simulation speed.
-    pub speed: Speed,
+    /// The calendar date at the most recent snapshot.
+    pub date: Date,
+    /// The world's calendar lengths.
+    pub calendar: Calendar,
+    /// How the simulation runs: at a speed, or fast-forwarding.
+    pub run: RunState,
     /// What the terrain shows.
     pub display: TerrainDisplay,
     /// The tile under the cursor, if any.
@@ -56,6 +61,8 @@ pub enum OverlayRequest {
     SetSpeed(Speed),
     /// Run one tick while paused.
     Step,
+    /// Run as fast as possible to this tick, then pause.
+    FastForwardTo(Tick),
     /// Show the terrain this way.
     SetDisplay(TerrainDisplay),
     /// Start a new world from these settings.
@@ -92,6 +99,9 @@ pub struct DebugOverlay {
     context: egui::Context,
     window_input: egui_winit::State,
     average_frame_seconds: Option<f32>,
+    /// The tick typed in the fast-forward field. It starts at 0, which keeps
+    /// Go disabled until a later tick is entered.
+    fast_forward_target: u64,
     /// The settings being edited for the next world.
     generation: GenerationSettings,
     atlas_viewer: atlas::AtlasViewer,
@@ -120,6 +130,7 @@ impl DebugOverlay {
             context,
             window_input,
             average_frame_seconds: None,
+            fast_forward_target: 0,
             generation,
             atlas_viewer: atlas::AtlasViewer::default(),
         }
@@ -150,6 +161,7 @@ impl DebugOverlay {
         let raw_input = self.window_input.take_egui_input(window);
         let visible = self.visible;
         let average_frame_seconds = self.average_frame_seconds;
+        let fast_forward_target = &mut self.fast_forward_target;
         let generation = &mut self.generation;
         let atlas_viewer = &mut self.atlas_viewer;
         let mut requests = Vec::new();
@@ -162,6 +174,7 @@ impl DebugOverlay {
                     context,
                     status,
                     average_frame_seconds,
+                    fast_forward_target,
                     generation,
                     atlas_viewer,
                     &mut requests,
@@ -197,6 +210,7 @@ fn show(
     context: &egui::Context,
     status: OverlayStatus<'_>,
     average_frame_seconds: Option<f32>,
+    fast_forward_target: &mut u64,
     generation: &mut GenerationSettings,
     atlas_viewer: &mut atlas::AtlasViewer,
     requests: &mut Vec<OverlayRequest>,
@@ -208,6 +222,17 @@ fn show(
         .collapsible(false)
         .show(context, |ui| {
             ui.label(format!("Tick {}", status.tick.count()));
+            let (hour, minute) = status.date.hour_and_minute();
+            ui.label(format!(
+                "Year {}, {} {}, {:02}:{:02} (day {}/{})",
+                status.date.year() + 1,
+                status.date.season(),
+                status.date.day_of_season() + 1,
+                hour,
+                minute,
+                status.date.day_of_year() + 1,
+                status.calendar.days_per_year(),
+            ));
             if let Some(seconds) = average_frame_seconds {
                 ui.label(format!(
                     "{:.0} fps ({:.1} ms)",
@@ -216,7 +241,14 @@ fn show(
                 ));
             }
             ui.separator();
-            speed::show(ui, status.speed, requests);
+            speed::show(
+                ui,
+                status.tick,
+                status.run,
+                status.calendar,
+                fast_forward_target,
+                requests,
+            );
             ui.separator();
             view::show(ui, status.display, requests);
             ui.separator();

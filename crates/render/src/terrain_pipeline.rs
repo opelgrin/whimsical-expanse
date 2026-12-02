@@ -4,9 +4,10 @@ use std::num::NonZeroU64;
 
 use bytemuck::{Pod, Zeroable};
 use expanse_assets::SEASONS;
+use expanse_core::time::Season;
 use expanse_terrain::{CHUNK_SIZE, ChunkPos, Terrain};
 
-use crate::assets::{Assets, GroundBlock};
+use crate::assets::{Assets, GroundBlock, SeasonalStyle, TileSeasonMode};
 use crate::camera::VisibleTileRange;
 use crate::chunk_cache::ChunkCache;
 use crate::terrain_mesh::{AtlasBatch, TerrainInstance, build_chunk_mesh};
@@ -22,6 +23,27 @@ const INITIAL_CHUNK_ORIGIN_CAPACITY: usize = 64;
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct GpuBlockInfo {
     variants: [[u32; 2]; SEASONS],
+}
+
+/// Per-frame mapping from each [`TileSeasonMode::code`] to the index of the
+/// variant that mode shows. The last slot is unused.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct SeasonUniform {
+    mode_variants: [u32; 4],
+}
+
+impl SeasonUniform {
+    /// The mapping when the calendar is in `calendar_season`.
+    fn new(style: SeasonalStyle, calendar_season: Season) -> Self {
+        let mut mode_variants = [0; 4];
+        for mode in TileSeasonMode::ALL {
+            let slot = usize::try_from(mode.code()).expect("a mode code is in 0..3");
+            let variant = style.variant(mode, calendar_season).index();
+            mode_variants[slot] = u32::try_from(variant).expect("a season index is in 0..4");
+        }
+        Self { mode_variants }
+    }
 }
 
 impl From<GroundBlock> for GpuBlockInfo {
@@ -61,6 +83,7 @@ pub(crate) struct TerrainPipeline {
     atlas_bind_group_layout: wgpu::BindGroupLayout,
     chunk_bind_group_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    season_buffer: wgpu::Buffer,
     frame_bind_group: Option<wgpu::BindGroup>,
     atlas_bind_groups: Vec<wgpu::BindGroup>,
     chunk_origin_buffer: wgpu::Buffer,
@@ -104,6 +127,12 @@ impl TerrainPipeline {
             INITIAL_CHUNK_ORIGIN_CAPACITY,
             chunk_origin_stride,
         );
+        let season_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("terrain-season-uniform"),
+            size: size_of::<SeasonUniform>() as wgpu::BufferAddress,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         Self {
             pipeline,
@@ -111,6 +140,7 @@ impl TerrainPipeline {
             atlas_bind_group_layout,
             chunk_bind_group_layout,
             sampler,
+            season_buffer,
             frame_bind_group: None,
             atlas_bind_groups: Vec::new(),
             chunk_origin_buffer,
@@ -165,6 +195,10 @@ impl TerrainPipeline {
                     binding: 1,
                     resource: blocks_buffer.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.season_buffer.as_entire_binding(),
+                },
             ],
         }));
 
@@ -199,12 +233,15 @@ impl TerrainPipeline {
         queue: &wgpu::Queue,
         visible: VisibleTileRange,
         terrain: &Terrain,
+        calendar_season: Season,
         assets: &Assets,
     ) {
         self.visible_draws.clear();
         if self.frame_bind_group.is_none() || self.atlas_bind_groups.is_empty() {
             return;
         }
+        let season_uniform = SeasonUniform::new(assets.seasonal_style(), calendar_season);
+        queue.write_buffer(&self.season_buffer, 0, bytemuck::bytes_of(&season_uniform));
         self.cache.begin_frame(terrain.grid());
 
         let first_column = visible.min_x.div_euclid(CHUNK_SIZE);
@@ -324,6 +361,16 @@ fn create_bind_group_layouts(
                 visibility: wgpu::ShaderStages::VERTEX,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
                     min_binding_size: None,
                 },

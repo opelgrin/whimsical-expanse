@@ -5,6 +5,7 @@
 
 use expanse_core::asset::{GroundId, SpriteId};
 use expanse_core::grid::TileOffset;
+use expanse_core::time::{Calendar, Season};
 use expanse_sim::{World, WorldConfig};
 use expanse_terrain::{
     BiomeDefinition, BiomePropDefinition, BiomeTable, FieldRanges, MovementDefinition,
@@ -93,6 +94,7 @@ fn world(seed: u64) -> World {
     let config = WorldConfig {
         seed,
         ticks_per_step: 5,
+        calendar: Calendar::new(100, 10, Season::Spring).expect("valid test calendar"),
     };
     World::new(config, surface(seed)).expect("a surface with passable tiles")
 }

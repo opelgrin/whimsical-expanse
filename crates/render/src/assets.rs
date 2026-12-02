@@ -9,11 +9,84 @@ use std::fmt;
 
 use expanse_assets::{Container, GroundIndex, Region, SEASONS, SpriteIndex};
 use expanse_core::asset::{GroundId, SpriteId};
+use expanse_core::grid::TilePos;
 use expanse_core::hash::FixedHashMap;
-use expanse_terrain::{BiomeTable, PropIndex, SpriteLayer};
+use expanse_core::time::Season;
+use expanse_terrain::{BiomeTable, Fields, Latitude, PropIndex, SpriteLayer, Terrain};
 
-/// The logical asset IDs that presentation needs beyond the biome table.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How seasonal art variants respond to climate across latitudes.
+///
+/// This is the only place that decides which seasonal variant a tile shows:
+/// [`mode`](Self::mode) classifies the tile from its climate, and
+/// [`variant`](Self::variant) picks the variant for a mode and calendar season.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SeasonalStyle {
+    /// Tiles whose seasonal swing (`summer - winter`), in degrees Celsius, is
+    /// below this threshold are seasonless: they show
+    /// [`seasonless_variant`](Self::seasonless_variant) all year.
+    pub seasonless_swing_threshold_celsius: f64,
+    /// The seasonal variant that seasonless tiles show all year.
+    pub seasonless_variant: Season,
+}
+
+impl SeasonalStyle {
+    /// How a tile with `fields`, in a row at `latitude`, chooses its seasonal
+    /// variant. A tile without a latitude follows the calendar.
+    #[must_use]
+    pub fn mode(self, fields: &Fields, latitude: Option<Latitude>) -> TileSeasonMode {
+        if fields.temperature_swing_celsius() < self.seasonless_swing_threshold_celsius {
+            TileSeasonMode::Seasonless
+        } else if latitude.is_some_and(Latitude::is_south) {
+            TileSeasonMode::South
+        } else {
+            TileSeasonMode::North
+        }
+    }
+
+    /// The variant that a tile in `mode` shows when the calendar is in
+    /// `calendar_season`.
+    #[must_use]
+    pub const fn variant(self, mode: TileSeasonMode, calendar_season: Season) -> Season {
+        match mode {
+            TileSeasonMode::North => calendar_season,
+            TileSeasonMode::South => calendar_season.opposite(),
+            TileSeasonMode::Seasonless => self.seasonless_variant,
+        }
+    }
+}
+
+/// How a tile selects its seasonal art variant, decided by
+/// [`SeasonalStyle::mode`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TileSeasonMode {
+    /// Uses the calendar season as-is (equator and northern hemisphere).
+    North,
+    /// Uses the opposite season (southern hemisphere).
+    South,
+    /// Always uses the style's seasonless variant (swing below the style's
+    /// threshold).
+    Seasonless,
+}
+
+impl TileSeasonMode {
+    /// Every mode, in the order of its [`code`](Self::code).
+    pub(crate) const ALL: [Self; 3] = [Self::North, Self::South, Self::Seasonless];
+
+    /// The mode's code on the GPU: bits `16..=17` of a terrain instance's
+    /// `block_and_flags`, and the mode's slot in the terrain shader's season
+    /// uniform.
+    pub(crate) const fn code(self) -> u32 {
+        match self {
+            Self::North => 0,
+            Self::South => 1,
+            Self::Seasonless => 2,
+        }
+    }
+}
+
+/// The logical asset IDs and seasonal rules that presentation needs beyond
+/// the biome table.
+#[derive(Debug, Clone, PartialEq)]
 pub struct AssetContent {
     /// The grounds, from the lowest to the highest. Where two grounds meet,
     /// the edge is drawn on the higher one. Every biome's ground is listed.
@@ -22,6 +95,8 @@ pub struct AssetContent {
     ///
     /// The sprite of the wandering placeholder entity.
     pub wanderer_sprite: SpriteId,
+    /// How seasonal art variants are chosen from tile climate.
+    pub seasonal: SeasonalStyle,
 }
 
 /// A ground's place in the drawing order: higher grounds are drawn over lower
@@ -66,6 +141,7 @@ pub struct Assets {
     /// For each prop kind, its sprite and vertical draw layer.
     prop_sprites: Vec<PropSprite>,
     wanderer_sprite: SpriteIndex,
+    seasonal: SeasonalStyle,
 }
 
 impl Assets {
@@ -148,6 +224,10 @@ impl Assets {
             })
             .collect();
         let wanderer_sprite = sprite("the wanderer".to_owned(), &content.wanderer_sprite);
+        let threshold = content.seasonal.seasonless_swing_threshold_celsius;
+        if !threshold.is_finite() || threshold < 0.0 {
+            problems.push(AssetProblem::InvalidSeasonalThreshold);
+        }
 
         match wanderer_sprite {
             Some(wanderer_sprite) if problems.is_empty() => {
@@ -160,6 +240,7 @@ impl Assets {
                     pair_blocks,
                     prop_sprites,
                     wanderer_sprite,
+                    seasonal: content.seasonal,
                 })
             }
             _ => Err(MissingAssets { problems }),
@@ -224,6 +305,31 @@ impl Assets {
     pub const fn wanderer_sprite(&self) -> SpriteIndex {
         self.wanderer_sprite
     }
+
+    /// The seasonal variant rules supplied by content.
+    #[must_use]
+    pub const fn seasonal_style(&self) -> SeasonalStyle {
+        self.seasonal
+    }
+
+    /// How the tile at `pos` chooses its seasonal variant from the calendar
+    /// season, wrapping across the seam. A tile beyond the north or south
+    /// edge follows the calendar.
+    #[must_use]
+    pub fn tile_season_mode(&self, terrain: &Terrain, pos: TilePos) -> TileSeasonMode {
+        terrain.tile(pos).map_or(TileSeasonMode::North, |tile| {
+            self.seasonal
+                .mode(&tile.fields, terrain.row_latitude(pos.y))
+        })
+    }
+
+    /// The seasonal variant that the tile at `pos` shows when the calendar is
+    /// in `calendar_season`, wrapping across the seam.
+    #[must_use]
+    pub fn tile_variant(&self, terrain: &Terrain, pos: TilePos, calendar_season: Season) -> Season {
+        self.seasonal
+            .variant(self.tile_season_mode(terrain, pos), calendar_season)
+    }
 }
 
 fn resolve_ground_blocks(
@@ -274,7 +380,7 @@ fn ground_block_from_variants(atlas: u16, variants: &[Vec<Region>]) -> GroundBlo
     }
 }
 
-/// A logical ID that cannot be resolved.
+/// A logical ID that cannot be resolved, or invalid seasonal configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssetProblem {
     /// Content names a ground the container lacks.
@@ -285,6 +391,8 @@ pub enum AssetProblem {
     NotInDrawingOrder { biome: String, ground: GroundId },
     /// The drawing order lists a ground twice.
     RepeatedInDrawingOrder(GroundId),
+    /// The seasonless swing threshold is negative or not finite.
+    InvalidSeasonalThreshold,
 }
 
 impl fmt::Display for AssetProblem {
@@ -308,6 +416,12 @@ impl fmt::Display for AssetProblem {
             ),
             Self::RepeatedInDrawingOrder(ground) => {
                 write!(f, "the drawing order lists `{ground}` twice")
+            }
+            Self::InvalidSeasonalThreshold => {
+                write!(
+                    f,
+                    "seasonless swing threshold must be finite and non-negative"
+                )
             }
         }
     }
@@ -338,7 +452,10 @@ impl Error for MissingAssets {}
 #[cfg(test)]
 mod tests {
     use expanse_assets::{GroundEntry, PADDING, SpriteEntry};
-    use expanse_terrain::{BiomeDefinition, FieldRanges, MovementDefinition, PropKindDefinition};
+    use expanse_terrain::{
+        BiomeDefinition, FieldRanges, MovementDefinition, PropKindDefinition,
+        temperature_from_celsius,
+    };
 
     use super::*;
 
@@ -398,6 +515,10 @@ mod tests {
         AssetContent {
             drawing_order: drawing_order.iter().map(|name| ground_id(name)).collect(),
             wanderer_sprite: sprite("walker"),
+            seasonal: SeasonalStyle {
+                seasonless_swing_threshold_celsius: 10.0,
+                seasonless_variant: Season::Summer,
+            },
         }
     }
 
@@ -429,5 +550,65 @@ mod tests {
 
         let matching = table("grass", "walker");
         assert!(Assets::resolve(container(), &matching, &content(&["grass"])).is_ok());
+    }
+
+    /// Catches a negative or NaN seasonless threshold reaching the renderer,
+    /// where every comparison against it would silently fail.
+    #[test]
+    fn invalid_seasonless_thresholds_are_reported() {
+        let matching = table("grass", "walker");
+        for bad in [-1.0, f64::NAN] {
+            let mut invalid = content(&["grass"]);
+            invalid.seasonal.seasonless_swing_threshold_celsius = bad;
+            let problems = Assets::resolve(container(), &matching, &invalid)
+                .expect_err("invalid threshold")
+                .problems;
+            assert_eq!(problems, vec![AssetProblem::InvalidSeasonalThreshold]);
+        }
+    }
+
+    /// Catches a seasonal mode that ignores the southern hemisphere, inverts
+    /// the equator or a space without latitudes, or fails to lock low-swing
+    /// tiles to the seasonless variant; and a variant that does not follow
+    /// its mode.
+    #[test]
+    fn seasonal_mode_follows_hemisphere_and_swing() {
+        let style = content(&["grass"]).seasonal;
+        let swing = |winter: f64, summer: f64| Fields {
+            elevation: 0,
+            winter_temperature: temperature_from_celsius(winter),
+            summer_temperature: temperature_from_celsius(summer),
+            moisture: 0,
+            vegetation: 0,
+        };
+        let latitude = |degrees: f64| Some(Latitude::from_degrees(degrees).expect("valid"));
+        let high = swing(0.0, 20.0);
+        let low = swing(24.0, 28.0);
+
+        assert_eq!(style.mode(&high, latitude(30.0)), TileSeasonMode::North);
+        assert_eq!(
+            style.mode(&high, Some(Latitude::EQUATOR)),
+            TileSeasonMode::North
+        );
+        assert_eq!(style.mode(&high, None), TileSeasonMode::North);
+        assert_eq!(style.mode(&high, latitude(-30.0)), TileSeasonMode::South);
+        // South of the equator, yet low swing keeps it seasonless.
+        assert_eq!(
+            style.mode(&low, latitude(-10.0)),
+            TileSeasonMode::Seasonless
+        );
+
+        assert_eq!(
+            style.variant(TileSeasonMode::North, Season::Spring),
+            Season::Spring
+        );
+        assert_eq!(
+            style.variant(TileSeasonMode::South, Season::Spring),
+            Season::Autumn
+        );
+        assert_eq!(
+            style.variant(TileSeasonMode::Seasonless, Season::Winter),
+            style.seasonless_variant
+        );
     }
 }

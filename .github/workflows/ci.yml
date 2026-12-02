@@ -33,11 +33,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     # Running time only; time spent waiting for a runner does not count.
     timeout-minutes: 20
-    steps:
+    steps: &check-steps
       - uses: actions/checkout@v5
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -55,6 +55,18 @@ jobs:
           echo "first:  $first"
           echo "second: $second"
           [ "$first" = "$second" ]
+
+  # The same checks on macOS. Temporarily not listed under `needs` below:
+  # macOS runners queue for a long time, which held merges back. Add it back
+  # to `needs` once runners are available again.
+  check-macos:
+    name: Lint and test (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps: *check-steps
 
   # Warnings about documents that deserve a review. Deliberately not listed
   # under `needs` below: it never blocks a merge, and fails only if the tool

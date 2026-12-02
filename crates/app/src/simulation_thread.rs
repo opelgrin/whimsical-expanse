@@ -3,14 +3,15 @@
 //! The simulation thread owns the [`World`]. Other threads reach it only through
 //! two small shared slots, each behind a short-lived lock:
 //!
-//! - **controls** (speed, single steps, shutdown), where the latest value wins,
-//!   so no backlog of commands can build up;
+//! - **controls** (speed, single steps, fast-forward, shutdown), where the
+//!   latest request wins, so no backlog of commands can build up;
 //! - **the snapshot feed**, whose latest [`SnapshotPair`] replaces any not yet
 //!   taken.
 //!
 //! No lock is ever held while a tick runs or while presentation draws, so a slow
 //! tick never stalls rendering.
 
+use std::num::NonZeroU64;
 use std::panic;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -40,13 +41,95 @@ struct Slots {
     feed_changed: Condvar,
 }
 
-/// Inbox, from the handle to the simulation. The latest value wins, so there is
-/// never a backlog of commands.
+/// Maximum ticks run in one fast-forward batch before publishing a snapshot
+/// and re-checking controls, so the window stays responsive and Stop/Pause
+/// takes effect promptly.
+const FAST_FORWARD_BATCH: u64 = 1_000;
+
+/// Inbox, from the handle to the simulation. The latest request wins, so there
+/// is never a backlog of commands.
 #[derive(Debug)]
 struct Controls {
-    speed: Speed,
-    pending_steps: u64,
+    mode: Mode,
     shutdown: bool,
+}
+
+/// What the simulation is asked to do. Each request replaces it, so requests
+/// can never contradict one another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Run ticks at the pace of the speed. While paused, wait for a request.
+    Running(Speed),
+    /// Paused, with single steps still to run.
+    Stepping(NonZeroU64),
+    /// Run ticks in batches, as fast as possible, until this tick, then pause.
+    FastForward(Tick),
+}
+
+/// How the simulation runs, as its controls were last set: by a request, or by
+/// the simulation itself, which pauses once a fast-forward reaches its target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunState {
+    /// Running at this speed, or paused. Single steps still to run count as
+    /// paused.
+    AtSpeed(Speed),
+    /// Running as fast as possible until this tick, then pausing.
+    FastForwarding(Tick),
+}
+
+impl From<Mode> for RunState {
+    fn from(mode: Mode) -> Self {
+        match mode {
+            Mode::Running(speed) => Self::AtSpeed(speed),
+            Mode::Stepping(_) => Self::AtSpeed(Speed::Paused),
+            Mode::FastForward(target) => Self::FastForwarding(target),
+        }
+    }
+}
+
+/// The ticks the simulation thread runs next, taken from the controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Work {
+    /// The ticks due at the pace of this speed.
+    Paced(Speed),
+    /// This many ticks, at once.
+    Ticks(u64),
+}
+
+impl Work {
+    /// The speed that the pacer and presentation follow. Single steps and
+    /// fast-forward batches are shown at the paused pace.
+    const fn pace(self) -> Speed {
+        match self {
+            Self::Paced(speed) => speed,
+            Self::Ticks(_) => Speed::Paused,
+        }
+    }
+}
+
+impl Controls {
+    /// Takes the work that the controls ask for when the world is at `tick`.
+    ///
+    /// Work that completes a request returns the mode to paused as it is
+    /// taken, before it runs: the single steps, and the fast-forward batch
+    /// that reaches the target. A request made once their snapshot is
+    /// published then applies to the paused simulation.
+    fn take_work(&mut self, tick: Tick) -> Work {
+        match self.mode {
+            Mode::Running(speed) => Work::Paced(speed),
+            Mode::Stepping(steps) => {
+                self.mode = Mode::Running(Speed::Paused);
+                Work::Ticks(steps.get())
+            }
+            Mode::FastForward(target) => {
+                let remaining = target.count().saturating_sub(tick.count());
+                if remaining <= FAST_FORWARD_BATCH {
+                    self.mode = Mode::Running(Speed::Paused);
+                }
+                Work::Ticks(remaining.min(FAST_FORWARD_BATCH))
+            }
+        }
+    }
 }
 
 /// Outbox, from the simulation to the handle: the latest snapshots, and whether
@@ -100,8 +183,7 @@ impl SimulationHandle {
         let initial = Arc::new(world.snapshot());
         let slots = Arc::new(Slots {
             controls: Mutex::new(Controls {
-                speed,
-                pending_steps: 0,
+                mode: Mode::Running(speed),
                 shutdown: false,
             }),
             controls_changed: Condvar::new(),
@@ -125,7 +207,7 @@ impl SimulationHandle {
             .name("simulation".into())
             .spawn(move || {
                 let _close = CloseFeedOnExit(&thread_slots);
-                run(&thread_slots, world, pacer);
+                run(&thread_slots, world, pacer, speed);
             })
             .expect("the simulation thread can be started");
         Self {
@@ -134,14 +216,34 @@ impl SimulationHandle {
         }
     }
 
-    /// Selects the simulation speed.
+    /// Selects the simulation speed, cancelling any single steps or
+    /// fast-forward not yet run.
     pub fn set_speed(&self, speed: Speed) {
-        self.update_controls(|controls| controls.speed = speed);
+        self.update_controls(|controls| controls.mode = Mode::Running(speed));
     }
 
     /// Requests one more tick. Only has an effect while paused.
     pub fn step(&self) {
-        self.update_controls(|controls| controls.pending_steps += 1);
+        self.update_controls(|controls| {
+            controls.mode = match controls.mode {
+                Mode::Running(Speed::Paused) => Mode::Stepping(NonZeroU64::MIN),
+                Mode::Stepping(steps) => Mode::Stepping(steps.saturating_add(1)),
+                running_or_fast_forwarding => running_or_fast_forwarding,
+            };
+        });
+    }
+
+    /// Runs as fast as possible until `target`, then pauses. Replaces any
+    /// single steps not yet run.
+    pub fn fast_forward_to(&self, target: Tick) {
+        self.update_controls(|controls| controls.mode = Mode::FastForward(target));
+    }
+
+    /// How the simulation runs now. A request shows here as soon as it is
+    /// made; a fast-forward shows as paused once its last batch has started.
+    #[must_use]
+    pub fn run_state(&self) -> RunState {
+        lock(&self.slots.controls).mode.into()
     }
 
     /// The most recently published snapshots.
@@ -213,16 +315,18 @@ impl Drop for CloseFeedOnExit<'_> {
     }
 }
 
-/// The simulation thread's loop.
-fn run(slots: &Slots, mut world: World, mut pacer: TickPacer) {
-    let mut speed = lock(&slots.controls).speed;
+/// The simulation thread's loop. `speed` is the speed it was spawned at.
+fn run(slots: &Slots, mut world: World, mut pacer: TickPacer, speed: Speed) {
+    let mut pace = speed;
     let mut last_update = now();
     loop {
-        // Read the controls, sleeping while paused or until the next tick is due.
-        let (new_speed, steps) = {
+        // Read the controls. While they ask only to keep running at the current
+        // pace, sleep until the next tick is due or, while paused, until a
+        // request arrives.
+        let work = {
             let mut controls = lock(&slots.controls);
-            if controls.speed == speed && !controls.shutdown && controls.pending_steps == 0 {
-                controls = match pacer.time_until_next_tick(speed) {
+            if !controls.shutdown && controls.mode == Mode::Running(pace) {
+                controls = match pacer.time_until_next_tick(pace) {
                     Some(wait) => {
                         slots
                             .controls_changed
@@ -239,28 +343,21 @@ fn run(slots: &Slots, mut world: World, mut pacer: TickPacer) {
             if controls.shutdown {
                 return;
             }
-            let steps = if controls.speed == Speed::Paused {
-                std::mem::take(&mut controls.pending_steps)
-            } else {
-                controls.pending_steps = 0;
-                0
-            };
-            (controls.speed, steps)
+            controls.take_work(world.tick())
         };
 
         let update = now();
         let elapsed = update - last_update;
         last_update = update;
-        if new_speed != speed {
-            // Time owed at the old speed, or spent paused, is not caught up.
+        if work.pace() != pace {
+            // Time owed at the old pace, or spent paused, is not caught up.
             pacer.reset();
-            speed = new_speed;
+            pace = work.pace();
         }
 
-        let due = if speed == Speed::Paused {
-            steps
-        } else {
-            pacer.due_ticks(elapsed, speed)
+        let due = match work {
+            Work::Paced(speed) => pacer.due_ticks(elapsed, speed),
+            Work::Ticks(ticks) => ticks,
         };
         if due == 0 {
             continue;
@@ -273,7 +370,7 @@ fn run(slots: &Slots, mut world: World, mut pacer: TickPacer) {
             previous,
             current,
             published_at: now(),
-            tick_length: pacer.tick_length_on_screen(speed),
+            tick_length: pacer.tick_length_on_screen(pace),
         };
         slots.feed_changed.notify_all();
     }
@@ -320,6 +417,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use expanse_core::time::{Calendar, Season};
     use expanse_sim::WorldConfig;
     use expanse_terrain::{BiomeIndex, Fields, Movement, Terrain, Tile, VisionObstruction};
 
@@ -345,6 +443,7 @@ mod tests {
         let config = WorldConfig {
             seed: 11,
             ticks_per_step: 3,
+            calendar: Calendar::new(100, 10, Season::Spring).expect("valid calendar"),
         };
         World::new(config, surface).expect("valid config")
     }
@@ -416,5 +515,73 @@ mod tests {
             ..pair
         };
         assert_eq!(early.progress(published_at), 0.0);
+    }
+
+    /// Catches work that completes a request but leaves its mode in place,
+    /// so a step requested once that work's snapshot is published would be
+    /// ignored; and a fast-forward batch that overshoots its target.
+    #[test]
+    fn taking_the_work_that_completes_a_request_returns_to_paused() {
+        let target = Tick::new(FAST_FORWARD_BATCH + 500);
+        let mut controls = Controls {
+            mode: Mode::FastForward(target),
+            shutdown: false,
+        };
+        assert_eq!(
+            controls.take_work(Tick::ZERO),
+            Work::Ticks(FAST_FORWARD_BATCH)
+        );
+        assert_eq!(controls.mode, Mode::FastForward(target));
+        assert_eq!(
+            controls.take_work(Tick::new(FAST_FORWARD_BATCH)),
+            Work::Ticks(500)
+        );
+        assert_eq!(controls.mode, Mode::Running(Speed::Paused));
+
+        // A target already passed runs nothing and pauses.
+        controls.mode = Mode::FastForward(Tick::new(10));
+        assert_eq!(controls.take_work(Tick::new(20)), Work::Ticks(0));
+        assert_eq!(controls.mode, Mode::Running(Speed::Paused));
+
+        controls.mode = Mode::Stepping(NonZeroU64::new(3).expect("non-zero"));
+        assert_eq!(controls.take_work(Tick::new(20)), Work::Ticks(3));
+        assert_eq!(controls.mode, Mode::Running(Speed::Paused));
+
+        controls.mode = Mode::Running(Speed::Fast);
+        assert_eq!(controls.take_work(Tick::new(20)), Work::Paced(Speed::Fast));
+        assert_eq!(controls.mode, Mode::Running(Speed::Fast));
+    }
+
+    /// Catches a fast-forward that stops early, overshoots the target tick,
+    /// leaves the simulation running instead of pausing, or diverges from
+    /// advancing the world directly.
+    #[test]
+    fn fast_forwarding_runs_to_the_target_tick_and_pauses() {
+        let target = 2_500;
+        let simulation = SimulationHandle::spawn(
+            world(),
+            TickPacer::new(20, Duration::from_millis(250)),
+            Speed::Paused,
+        );
+        simulation.fast_forward_to(Tick::new(target));
+        let snapshots = simulation
+            .wait_for_tick(Tick::new(target))
+            .expect("the simulation is running");
+        assert_eq!(snapshots.current.tick, Tick::new(target));
+        assert_eq!(simulation.run_state(), RunState::AtSpeed(Speed::Paused));
+
+        let mut direct = world();
+        for _ in 0..target {
+            direct.advance();
+        }
+        assert_eq!(*snapshots.current, direct.snapshot());
+
+        // Fast-forward paused on arrival, so a single step advances by 1 tick.
+        simulation.step();
+        let after_step = simulation
+            .wait_for_tick(Tick::new(target + 1))
+            .expect("the simulation is running");
+        assert_eq!(after_step.current.tick, Tick::new(target + 1));
+        simulation.shutdown();
     }
 }

@@ -11,8 +11,19 @@ Everything happens in whole ticks.
 
 **Action time**: how long physical, visible things take, measured in ticks.
 
-**Calendar**: time of day, days and seasons, derived from the tick count. The
-length of a day in ticks is configurable.
+**Calendar**: how ticks map onto days, seasons and years. The lengths of a
+day and a season, and the starting season, are configurable.
+
+**Date**: the year, season, day and time of day derived from a tick and a
+calendar.
+
+**Season**: one of the four parts of the year (`Spring`, `Summer`, `Autumn`,
+`Winter`). South of the equator, a tile's local season is opposite to the
+calendar's.
+
+**Seasonless**: a tile whose seasonal swing is below a threshold set by the
+content. Its art shows one seasonal variant all year. Its local season and its
+temperature still follow the calendar.
 
 **Frame**: one image drawn. Frames and ticks are independent.
 
