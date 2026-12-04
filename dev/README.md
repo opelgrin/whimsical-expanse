@@ -17,6 +17,7 @@ which can be read without the code.
 | What comes next, in order? | [ROADMAP.md](ROADMAP.md) |
 | Where are we right now? | [STATUS.md](STATUS.md) |
 | What does the current milestone's work involve? | its spec in [specs/](specs/) |
+| What designs are still under discussion? | [proposals/](proposals/) |
 | What facts have we checked, such as how the asset pack is built? | [findings/](findings/) |
 | How do we create new pixel-art assets that match the pack? | [ART.md](ART.md) |
 | How do we write Rust here? | [STYLE.md](STYLE.md) |
