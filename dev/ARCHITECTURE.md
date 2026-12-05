@@ -204,9 +204,10 @@ actors and objects (see [items](../docs/SIMULATION.md#representation)).
   motion: rendering shows a transition instead of interpolating. Perception
   never crosses a passage.
 - **Spaces appear and disappear at runtime**, for example when a building is
-  built or demolished, so space IDs are generational, like entity IDs. A space
-  may be generated when it is first needed. Its content then derives only from
-  the seed and the space's stable identity, never from when it was generated.
+  built or demolished, so space IDs are generational, like entity IDs. Every
+  generated space exists from genesis. A space that appears later comes from
+  the simulation, as [generation runs once](INVARIANTS.md#generation-runs-once)
+  requires.
 - **Each space says whether the sky reaches it:** daylight, the seasonal look
   and weather. The calendar is the same in every space.
 - Spaces have props. Props and terrain slow or block movement and obstruct
