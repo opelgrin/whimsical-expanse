@@ -28,6 +28,26 @@ fine and differs only sometimes. A world that lives without a player must also
 run without a window. A seed gives the same world to every player, and a failure
 seen on one platform can be reproduced on another.
 
+## Generation runs once
+
+**Rule:** Generation runs only at genesis, before the first tick, and builds
+every generated space then. After genesis, the terrain is data. No code
+generates a space, recomputes terrain from the seed or samples the generator's
+noise again. A space that appears later, such as the interior of a building
+that an actor builds, comes from the simulation, never from the generator. A
+save stores the whole world, terrain included, and loading it never runs the
+generator. In a later version of the game, a loaded world plays the same. Only
+what presentation derives, such as which sprite a tile shows, may look
+different.
+
+**Rationale:** A world must not change after it is generated, even when the
+generator changes between versions. If generation could run later, a game
+would mix the output of different generators, or every old generator would have
+to be kept. Generating every space at genesis also lets actors use spaces that
+the player has never visited. The cost is that the set of generated spaces is
+finite and fixed at genesis: no space is generated without end, such as an
+endless dungeon.
+
 ## Compute, then commit
 
 **Rule:** Parallel phases only read world state. Their results are applied

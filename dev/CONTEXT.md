@@ -156,7 +156,8 @@ by half a year.
 
 **Generation**: building a space's terrain from the seed and the space's
 parameters, before the first tick, in **passes**: steps over the whole space
-that each write one layer, such as elevation or props.
+that each write one layer, such as elevation or props. It runs only at
+genesis: a space made later, such as a built interior, is not generated.
 
 **Prop**: a static feature on the terrain, such as a rock, tree, shrub or tuft
 of grass. Part of the terrain, not an entity (unlike interactive world objects,
